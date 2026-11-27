@@ -389,4 +389,841 @@ def fetch_batch_with_fallback(
         try:
             raw_df = yf.download(
                 tickers=chunk,
-                period
+                period=period,
+                interval=interval,
+                group_by="ticker",
+                auto_adjust=True,
+                threads=True,
+                progress=False,
+            )
+            for ticker in chunk:
+                sub = extract_ticker_df(raw_df, ticker, len(chunk))
+                if sub is None:
+                    fallback_queue.append(ticker)
+                elif len(sub) < MIN_REQUIRED_BARS:
+                    print(f"[INFO] 靜默略過新股／數據不足：{ticker}（僅 {len(sub)} 支 K 線）")
+                else:
+                    data_map[ticker] = sub
+        except Exception as e:
+            print(f"第 {batch_no} 批下載異常（{e}），列入補漏。")
+            fallback_queue.extend(chunk)
+
+        if i + BATCH_SIZE < len(tickers):
+            time.sleep(BATCH_SLEEP_SEC)
+
+    if fallback_queue:
+        to_retry = fallback_queue[:MAX_FALLBACK_TICKERS]
+        skipped = fallback_queue[MAX_FALLBACK_TICKERS:]
+        print(f"{MODE_TAG} 單隻補漏重試 {len(to_retry)} 隻（總待補 {len(fallback_queue)} 隻）...")
+
+        for ticker in to_retry:
+            try:
+                sub = fetch_single_with_retry(ticker, period=period, interval=interval)
+                if len(sub) < MIN_REQUIRED_BARS:
+                    print(f"[INFO] 靜默略過新股／數據不足：{ticker}（僅 {len(sub)} 支 K 線）")
+                else:
+                    data_map[ticker] = sub
+            except Exception as e:
+                errors.append(f"**{ticker}**：{e}")
+
+        for ticker in skipped:
+            errors.append(f"**{ticker}**：批量下載失敗（超出補漏上限，略過重試）")
+
+    return data_map, errors
+
+
+def get_closed_bar_index(df: pd.DataFrame) -> int:
+    """
+    1 小時線模式下，自動判斷最後一支 K 線是否已經收完：
+    盤中跳過未收線 (-2)；收市後自動讀取 15:30 最後一支 (-1)。
+    """
+    if INTERVAL != "1h" or not SKIP_FORMING_BAR:
+        return -1
+
+    last_ts = df.index[-1]
+    if last_ts.tzinfo is not None:
+        bar_len = timedelta(minutes=30) if (last_ts.hour == 15 and last_ts.minute == 30) else timedelta(minutes=60)
+        bar_end_utc = (last_ts + bar_len).tz_convert(timezone.utc)
+        if datetime.now(timezone.utc) >= bar_end_utc:
+            return -1
+
+    return -2
+
+
+def build_benchmark_returns(
+    data_map: dict[str, pd.DataFrame],
+    period: str,
+    interval: str,
+) -> tuple[dict[str, float], float | None]:
+    """複用批量下載嘅 SPY 數據計 RS 報酬基準（零額外請求）；若缺失則自動單獨補抓"""
+    bench_df = data_map.get(RS_BENCHMARK)
+    if bench_df is None:
+        try:
+            bench_df = fetch_single_with_retry(RS_BENCHMARK, period=period, interval=interval)
+        except Exception as e:
+            print(f"[WARN] 無法取得基準 {RS_BENCHMARK} 數據，今輪略過 RS 計算：{e}", file=sys.stderr)
+            return {}, None
+
+    bench_close = pd.to_numeric(bench_df["Close"], errors="coerce")
+    bench_ret = bench_close.pct_change(RS_LOOKBACK_BARS) * 100
+    fmt = "%Y-%m-%d %H:%M" if interval != "1d" else "%Y-%m-%d"
+
+    ret_map = {
+        idx.strftime(fmt): float(val)
+        for idx, val in bench_ret.items()
+        if pd.notna(val)
+    }
+
+    target_idx = get_closed_bar_index(bench_df)
+    latest_ret = (
+        float(bench_ret.iloc[target_idx])
+        if len(bench_ret) >= abs(target_idx) and pd.notna(bench_ret.iloc[target_idx])
+        else None
+    )
+    return ret_map, latest_ret
+
+
+def enrich_signals_with_industry(
+    signals: list[dict],
+    industry_cache: dict[str, str],
+) -> None:
+    """只針對達標新訊號按需補查細分行業，優先讀本地快取，失敗靜默略過"""
+    if not signals:
+        return
+
+    api_lookups = 0
+    for s in signals:
+        ticker = s["ticker"]
+        if ticker in EXTRA_TICKERS:
+            s["industry"] = ""
+            continue
+
+        cached = industry_cache.get(ticker)
+        if cached:
+            s["industry"] = cached
+            continue
+
+        if api_lookups >= MAX_INDUSTRY_LOOKUPS:
+            s["industry"] = ""
+            continue
+
+        try:
+            info = yf.Ticker(ticker).info or {}
+            ind = (info.get("industry") or info.get("industryDisp") or "").strip()
+            s["industry"] = ind
+            if ind:
+                industry_cache[ticker] = ind
+            api_lookups += 1
+        except Exception as e:
+            print(f"[{ticker}] 補查細分行業失敗（已略過）：{e}")
+            s["industry"] = ""
+            api_lookups += 1
+
+        time.sleep(INDUSTRY_LOOKUP_SLEEP_SEC)
+
+    if api_lookups:
+        print(f"{MODE_TAG} 細分行業按需補查完成：今次新查詢 {api_lookups} 隻（其餘命中快取或為 ETF）。")
+
+
+def load_state() -> dict:
+    if not STATE_FILE.exists():
+        return {"signals": {}, "last_summary_date": "", "industry_cache": {}}
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        return {
+            "signals": data.get("signals", {}),
+            "last_summary_date": data.get("last_summary_date", ""),
+            "industry_cache": data.get("industry_cache", {}),
+        }
+    except (json.JSONDecodeError, OSError):
+        return {"signals": {}, "last_summary_date": "", "industry_cache": {}}
+
+
+def save_state(state: dict) -> None:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%d")
+    state["signals"] = {
+        k: v for k, v in state["signals"].items()
+        if str(v).split("|")[0][:10] >= cutoff
+    }
+    STATE_FILE.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+
+
+def fmt_csv_num(val: float | None, digits: int = 2) -> str:
+    return "" if val is None else f"{val:.{digits}f}"
+
+
+def load_existing_csv_keys(csv_path: Path) -> set[tuple[str, str, str]]:
+    """讀取已有嘅 (K線時間, 代號, 訊號方向)，防止重複寫入相同回測紀錄"""
+    if not csv_path.exists() or csv_path.stat().st_size == 0:
+        return set()
+    keys: set[tuple[str, str, str]] = set()
+    try:
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                keys.add((
+                    row.get("bar_time", ""),
+                    row.get("ticker", ""),
+                    row.get("signal", ""),
+                ))
+    except OSError as e:
+        print(f"讀取舊 CSV 紀錄失敗（將直接追加寫入）：{e}", file=sys.stderr)
+    return keys
+
+
+def append_signals_to_csv(signals: list[dict], bench_latest_ret: float | None) -> int:
+    """將達標新訊號追加寫入對應模式嘅 CSV，回傳實際新增筆數"""
+    if not signals:
+        return 0
+
+    existing_keys = load_existing_csv_keys(LOG_FILE)
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    rows_to_write = []
+
+    for s in signals:
+        key = (s["bar_time"], s["ticker"], s["signal"])
+        if key in existing_keys:
+            continue
+
+        sec_val = "ETF" if s["ticker"] in EXTRA_TICKERS else s["sector"]
+        ind_val = EXTRA_TICKERS[s["ticker"]] if s["ticker"] in EXTRA_TICKERS else s.get("industry", "")
+
+        rows_to_write.append({
+            "logged_at_utc": now_utc,
+            "bar_time": s["bar_time"],
+            "interval": INTERVAL,
+            "ticker": s["ticker"],
+            "signal": s["signal"],
+            "sector": sec_val,
+            "industry": ind_val,
+            "close": fmt_csv_num(s["close"], 2),
+            "pct_chg": fmt_csv_num(s["pct_chg"], 2),
+            "avg_ema": fmt_csv_num(s["avg_ema"], 2),
+            "bound": fmt_csv_num(s["bound"], 2),
+            "vol_ratio": fmt_csv_num(s["vol_ratio"], 2),
+            "dist_high_pct": fmt_csv_num(s["dist_high_pct"], 2),
+            "ret_rs_window": fmt_csv_num(s["ret_20d"], 2),
+            "rs_vs_spy": fmt_csv_num(s["rs_20d"], 2),
+            "bench_ret_window": fmt_csv_num(bench_latest_ret, 2),
+            "prev_streak": str(s["prev_streak"]),
+        })
+        existing_keys.add(key)
+
+    if not rows_to_write:
+        return 0
+
+    # 新檔用 utf-8-sig（Excel 打開中文不亂碼）；追加寫入用純 utf-8 避免中間夾雜 BOM
+    need_header = not LOG_FILE.exists() or LOG_FILE.stat().st_size == 0
+    mode = "w" if need_header else "a"
+    encoding = "utf-8-sig" if need_header else "utf-8"
+
+    with LOG_FILE.open(mode, encoding=encoding, newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_HEADERS)
+        if need_header:
+            writer.writeheader()
+        writer.writerows(rows_to_write)
+
+    return len(rows_to_write)
+
+
+def calc_indicators(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    c = pd.to_numeric(df["Close"], errors="coerce")
+
+    # 5/8/13/21 複合 EMA -> EMA(2) 與 20 MA（與富途牛牛遞歸演算法對齊）
+    var1 = c.ewm(span=5, adjust=False).mean()
+    var2 = c.ewm(span=8, adjust=False).mean()
+    var3 = c.ewm(span=13, adjust=False).mean()
+    var4 = c.ewm(span=21, adjust=False).mean()
+    var5 = (var1 + var2 + var3 + var4) / 4
+
+    df["AVG_EMA"] = var5.ewm(span=2, adjust=False).mean()
+    df["BOUND"] = c.rolling(window=20).mean()
+    df["PCT_CHG"] = c.pct_change() * 100
+    df["RET_RS"] = c.pct_change(RS_LOOKBACK_BARS) * 100
+
+    # 距離 52W / 3M 高位百分比（與收市價取較大值消除前復權微誤差）
+    if "High" in df.columns:
+        raw_high = pd.to_numeric(df["High"], errors="coerce")
+        effective_high = pd.concat([raw_high, c], axis=1).max(axis=1)
+    else:
+        effective_high = c
+
+    rolling_high = effective_high.rolling(window=HIGH_LOOKBACK_BARS, min_periods=20).max()
+    df["DIST_HIGH_PCT"] = np.where(rolling_high > 0, (c - rolling_high) / rolling_high * 100, np.nan)
+
+    # 當期成交量相對於 20 期均量倍數
+    if "Volume" in df.columns:
+        vol = pd.to_numeric(df["Volume"], errors="coerce")
+        vol_ma20 = vol.rolling(window=20).mean()
+        df["VOL_RATIO"] = np.where(vol_ma20 > 0, vol / vol_ma20, np.nan)
+    else:
+        df["VOL_RATIO"] = np.nan
+
+    # 多空方向與連續持續期數
+    raw_trend = np.where(
+        df["AVG_EMA"] > df["BOUND"], 1,
+        np.where(df["AVG_EMA"] < df["BOUND"], -1, np.nan)
+    )
+    df["TREND"] = pd.Series(raw_trend, index=df.index).where(df["BOUND"].notna()).ffill()
+
+    trend_group = (df["TREND"] != df["TREND"].shift()).cumsum()
+    df["STREAK"] = df.groupby(trend_group).cumcount() + 1
+    return df
+
+
+def analyze_dataframe(
+    ticker: str,
+    sector: str,
+    df: pd.DataFrame,
+    bench_ret_map: dict[str, float],
+    bench_latest_ret: float | None,
+) -> tuple[dict | None, str | None]:
+    df = calc_indicators(df)
+    curr_idx = get_closed_bar_index(df)
+    curr, prev = df.iloc[curr_idx], df.iloc[curr_idx - 1]
+
+    if pd.isna(curr["BOUND"]) or pd.isna(prev["BOUND"]) or pd.isna(curr["TREND"]):
+        return None, f"**{ticker}**：指標數值為空（NaN）"
+
+    bar_time = curr.name.strftime("%Y-%m-%d %H:%M") if INTERVAL != "1d" else curr.name.strftime("%Y-%m-%d")
+
+    stock_ret = float(curr["RET_RS"]) if pd.notna(curr["RET_RS"]) else None
+    bench_ret = bench_ret_map.get(bar_time, bench_latest_ret)
+    rs_val = (
+        stock_ret - bench_ret
+        if (stock_ret is not None and bench_ret is not None)
+        else None
+    )
+
+    buy_sig = (prev["AVG_EMA"] <= prev["BOUND"]) and (curr["AVG_EMA"] > curr["BOUND"])
+    sell_sig = (prev["AVG_EMA"] >= prev["BOUND"]) and (curr["AVG_EMA"] < curr["BOUND"])
+
+    return {
+        "ticker": ticker,
+        "sector": sector,
+        "industry": "",
+        "signal": "BUY" if buy_sig else ("SELL" if sell_sig else None),
+        "is_bull": curr["TREND"] == 1,
+        "streak": int(curr["STREAK"]),
+        "prev_streak": int(prev["STREAK"]),
+        "bar_time": bar_time,
+        "close": float(curr["Close"]),
+        "pct_chg": float(curr["PCT_CHG"]) if pd.notna(curr["PCT_CHG"]) else None,
+        "dist_high_pct": float(curr["DIST_HIGH_PCT"]) if pd.notna(curr["DIST_HIGH_PCT"]) else None,
+        "avg_ema": float(curr["AVG_EMA"]),
+        "bound": float(curr["BOUND"]),
+        "vol_ratio": float(curr["VOL_RATIO"]) if pd.notna(curr["VOL_RATIO"]) else None,
+        "ret_20d": stock_ret,
+        "rs_20d": rs_val,
+    }, None
+
+
+def check_signal_filters(res: dict) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    sig = res["signal"]
+    unit = "日" if INTERVAL == "1d" else "支"
+
+    if sig == "BUY":
+        if BUY_MAX_PCT_CHG is not None:
+            if res["pct_chg"] is None or res["pct_chg"] > BUY_MAX_PCT_CHG:
+                chg_txt = "N/A" if res["pct_chg"] is None else f"{res['pct_chg']:+.1f}%"
+                reasons.append(f"升幅 {chg_txt}")
+
+        if BUY_MIN_PCT_CHG is not None:
+            if res["pct_chg"] is None or res["pct_chg"] < BUY_MIN_PCT_CHG:
+                chg_txt = "N/A" if res["pct_chg"] is None else f"{res['pct_chg']:+.1f}%"
+                reasons.append(f"升幅不足 {chg_txt}")
+
+        if BUY_MIN_DIST_HIGH_PCT is not None:
+            if res["dist_high_pct"] is None or res["dist_high_pct"] < BUY_MIN_DIST_HIGH_PCT:
+                hi_txt = "N/A" if res["dist_high_pct"] is None else f"{res['dist_high_pct']:.1f}%"
+                reasons.append(f"距{HIGH_LABEL} {hi_txt}")
+
+        if BUY_MIN_VOL_RATIO is not None and BUY_MIN_VOL_RATIO > 0:
+            if res["vol_ratio"] is None or res["vol_ratio"] < BUY_MIN_VOL_RATIO:
+                vol_txt = "N/A" if res["vol_ratio"] is None else f"{res['vol_ratio']:.2f}x"
+                reasons.append(f"量比 {vol_txt}")
+
+        if BUY_MIN_PREV_STREAK is not None and BUY_MIN_PREV_STREAK > 0:
+            if res["prev_streak"] < BUY_MIN_PREV_STREAK:
+                reasons.append(f"前段空頭僅 {res['prev_streak']}{unit}")
+
+        if BUY_MIN_RS_20D is not None:
+            if res["rs_20d"] is None or res["rs_20d"] < BUY_MIN_RS_20D:
+                rs_txt = "N/A" if res["rs_20d"] is None else f"{res['rs_20d']:+.1f}%"
+                reasons.append(f"RS {rs_txt}")
+
+    elif sig == "SELL":
+        if SELL_MIN_VOL_RATIO is not None and SELL_MIN_VOL_RATIO > 0:
+            if res["vol_ratio"] is None or res["vol_ratio"] < SELL_MIN_VOL_RATIO:
+                vol_txt = "N/A" if res["vol_ratio"] is None else f"{res['vol_ratio']:.2f}x"
+                reasons.append(f"量比 {vol_txt}")
+
+    return len(reasons) == 0, reasons
+
+
+def format_active_filter_text() -> str:
+    unit = "日" if INTERVAL == "1d" else "支"
+    buy_rules = []
+    if BUY_MAX_PCT_CHG is not None:
+        buy_rules.append(f"升幅 ≤ {BUY_MAX_PCT_CHG:g}%")
+    if BUY_MIN_PCT_CHG is not None:
+        buy_rules.append(f"升幅 ≥ {BUY_MIN_PCT_CHG:g}%")
+    if BUY_MIN_DIST_HIGH_PCT is not None:
+        buy_rules.append(f"距{HIGH_LABEL} ≥ {BUY_MIN_DIST_HIGH_PCT:g}%")
+    if BUY_MIN_VOL_RATIO is not None and BUY_MIN_VOL_RATIO > 0:
+        buy_rules.append(f"量比 ≥ {BUY_MIN_VOL_RATIO:g}x")
+    if BUY_MIN_PREV_STREAK is not None and BUY_MIN_PREV_STREAK > 0:
+        buy_rules.append(f"前段空頭 ≥ {BUY_MIN_PREV_STREAK}{unit}")
+    if BUY_MIN_RS_20D is not None:
+        buy_rules.append(f"RS ≥ {BUY_MIN_RS_20D:+g}%")
+
+    parts = []
+    if buy_rules:
+        parts.append("金叉過濾：" + "、".join(buy_rules))
+    if SELL_MIN_VOL_RATIO is not None and SELL_MIN_VOL_RATIO > 0:
+        parts.append(f"死叉過濾：量比 ≥ {SELL_MIN_VOL_RATIO:g}x")
+    return " ｜ ".join(parts) if parts else "無額外訊號過濾"
+
+
+def sort_signals_inplace(items: list[dict], is_buy: bool) -> None:
+    if SORT_SIGNALS_BY == "rs":
+        if is_buy:
+            items.sort(
+                key=lambda x: (x["rs_20d"] if x["rs_20d"] is not None else -9999.0, x["vol_ratio"] or 0.0),
+                reverse=True,
+            )
+        else:
+            items.sort(
+                key=lambda x: (x["rs_20d"] if x["rs_20d"] is not None else 9999.0, -(x["vol_ratio"] or 0.0)),
+            )
+    else:
+        items.sort(
+            key=lambda x: (x["vol_ratio"] or 0.0, x["rs_20d"] if x["rs_20d"] is not None else -9999.0),
+            reverse=True,
+        )
+
+
+def build_chart_url(ticker: str) -> str:
+    """根據設定生成對應平台 K 線圖網址，自動處理 BRK-B 類特殊代號"""
+    provider = CHART_LINK_PROVIDER.lower()
+    if provider == "futunn":
+        ft_sym = quote(ticker.replace("-", "."), safe="")
+        return f"https://www.futunn.com/hk/stock/{ft_sym}-US"
+    if provider == "tradingview":
+        tv_sym = quote(ticker.replace("-", "."), safe="")
+        return f"https://www.tradingview.com/chart/?symbol={tv_sym}"
+    if provider == "yahoo":
+        yf_sym = quote(ticker, safe="")
+        return f"https://finance.yahoo.com/chart/{yf_sym}"
+    return ""
+
+
+def format_ticker_link(ticker: str) -> str:
+    url = build_chart_url(ticker)
+    if not url:
+        return f"**{ticker}**"
+    return f"**[{ticker}]({url})**"
+
+
+def truncate_text(text: str, max_len: int = MAX_INDUSTRY_CHARS) -> str:
+    text = text.strip()
+    if len(text) <= max_len:
+        return text
+    return text[: max_len - 1].rstrip() + "…"
+
+
+def format_price_chg(close: float, pct_chg: float | None) -> str:
+    if pct_chg is None:
+        return f"${close:.2f}"
+    bold_threshold = 2.0 if INTERVAL == "1h" else 3.0
+    chg_str = f"**{pct_chg:+.2f}%**" if abs(pct_chg) >= bold_threshold else f"{pct_chg:+.2f}%"
+    return f"${close:.2f} {chg_str}"
+
+
+def format_high_tag(dist_high_pct: float | None) -> str:
+    if dist_high_pct is None:
+        return "高 N/A"
+    val = 0.0 if abs(dist_high_pct) < 0.05 else dist_high_pct
+    if val == 0.0:
+        return f"🏔️ **創{HIGH_LABEL}**"
+    if val >= NEAR_HIGH_PCT:
+        return f"🏔️ 高 **{val:.1f}%**"
+    return f"高 {val:.1f}%"
+
+
+def format_vol_tag(vol_ratio: float | None) -> str:
+    if vol_ratio is None:
+        return "量 N/A"
+    if vol_ratio >= HIGH_VOL_THRESHOLD:
+        return f"🔥 量 **{vol_ratio:.2f}x**"
+    return f"量 {vol_ratio:.2f}x"
+
+
+def format_rs_tag(rs_20d: float | None) -> str:
+    if rs_20d is None:
+        return "RS N/A"
+    val = 0.0 if abs(rs_20d) < 0.05 else rs_20d
+    if val >= STRONG_RS_THRESHOLD:
+        return f"💪 RS **{val:+.1f}%**"
+    return f"RS {val:+.1f}%"
+
+
+def format_stock_card(s: dict, is_buy: bool, include_sector: bool = False) -> str:
+    """
+    手機 3 行微卡片（每行控制在 34 字元內防折行）：
+    Line 1: [代號超連結]  股價  升跌幅
+    Line 2: 細字副標題（細分行業 · 終結 N 期前段趨勢）
+    Line 3: 高位回撤 · 20期量比 · RS
+    """
+    unit = "日" if INTERVAL == "1d" else "支"
+    prev_label = "空頭" if is_buy else "多頭"
+
+    line1 = f"{format_ticker_link(s['ticker'])} {format_price_chg(s['close'], s['pct_chg'])}"
+
+    meta_parts = []
+    if include_sector:
+        sec_label = "ETF" if s["ticker"] in EXTRA_TICKERS else s["sector"]
+        meta_parts.append(sec_label)
+
+    sub_label = EXTRA_TICKERS[s["ticker"]] if s["ticker"] in EXTRA_TICKERS else s.get("industry", "")
+    if sub_label:
+        meta_parts.append(truncate_text(sub_label))
+
+    meta_parts.append(f"終結 {s['prev_streak']} {unit}{prev_label}")
+    line2 = f"-# {' · '.join(meta_parts)}"
+
+    line3 = (
+        f"{format_high_tag(s['dist_high_pct'])} · "
+        f"{format_vol_tag(s['vol_ratio'])} · "
+        f"{format_rs_tag(s['rs_20d'])}"
+    )
+    return f"{line1}\n{line2}\n{line3}"
+
+
+def build_sector_breadth_block(results: list[dict], new_signals: list[dict]) -> str:
+    """統計 11 大板塊多頭佔比＋成份股板塊 RS（針對手機闊度防折行排版）"""
+    stats = defaultdict(lambda: {"bull": 0, "total": 0, "buy": 0, "sell": 0, "rs_list": []})
+    valid_sectors = set(SECTOR_LABELS.values())
+
+    for r in results:
+        if r["sector"] not in valid_sectors:
+            continue
+        sec_stat = stats[r["sector"]]
+        sec_stat["total"] += 1
+        if r["is_bull"]:
+            sec_stat["bull"] += 1
+        if r.get("rs_20d") is not None:
+            sec_stat["rs_list"].append(r["rs_20d"])
+
+    for s in new_signals:
+        if s["sector"] not in valid_sectors:
+            continue
+        if s["signal"] == "BUY":
+            stats[s["sector"]]["buy"] += 1
+        elif s["signal"] == "SELL":
+            stats[s["sector"]]["sell"] += 1
+
+    rows = []
+    for sec, d in stats.items():
+        pct = d["bull"] / d["total"] * 100
+        if d["rs_list"]:
+            sec_rs = float(np.median(d["rs_list"])) if SECTOR_RS_AGG == "median" else float(np.mean(d["rs_list"]))
+        else:
+            sec_rs = None
+        rows.append((sec, d, pct, sec_rs))
+
+    if SORT_SECTORS_BY == "rs":
+        rows.sort(
+            key=lambda x: (x[3] if x[3] is not None else -9999.0, x[2]),
+            reverse=True,
+        )
+    else:
+        rows.sort(
+            key=lambda x: (x[2], x[3] if x[3] is not None else -9999.0),
+            reverse=True,
+        )
+
+    rs_bold_cut = 1.0 if INTERVAL == "1h" else 2.0
+    lines = []
+    for sec, d, pct, sec_rs in rows:
+        dot = "🟢" if pct >= 60 else ("🟡" if pct >= 40 else "🔴")
+
+        if sec_rs is None:
+            rs_str = "RS N/A"
+        else:
+            val = 0.0 if abs(sec_rs) < 0.05 else sec_rs
+            rs_str = f"RS **{val:+.1f}%**" if val >= rs_bold_cut else f"RS {val:+.1f}%"
+
+        cross_parts = []
+        if d["buy"]:
+            cross_parts.append(f"▲{d['buy']}")
+        if d["sell"]:
+            cross_parts.append(f"▼{d['sell']}")
+
+        if SECTOR_SHOW_COUNTS:
+            cross_suffix = f" · {' '.join(cross_parts)}" if cross_parts else ""
+            lines.append(f"{dot} **{sec}** {pct:.0f}% · {rs_str}")
+            lines.append(f"-# {d['bull']}/{d['total']} 隻多頭{cross_suffix}")
+        else:
+            cross_suffix = f" {''.join(cross_parts)}" if cross_parts else ""
+            lines.append(f"{dot} **{sec}** {pct:.0f}% · {rs_str}{cross_suffix}")
+
+    return "\n".join(lines)
+
+
+def build_signal_list_embeds(signals: list[dict], is_buy: bool) -> list[dict]:
+    if not signals:
+        return []
+
+    sort_hint = (
+        ("RS 強至弱" if is_buy else "RS 弱至強")
+        if SORT_SIGNALS_BY == "rs"
+        else "量比高至低"
+    )
+    legend = (
+        f"🏔️ 距{HIGH_LABEL} {abs(NEAR_HIGH_PCT):.0f}% 內 · "
+        f"🔥 ≥ {HIGH_VOL_THRESHOLD:.1f}x 量 · "
+        f"💪 RS ≥ +{STRONG_RS_THRESHOLD:g}%"
+    )
+
+    pages: list[str] = []
+    blocks: list[str] = []
+    length = 0
+    max_chars = 3400
+
+    if GROUP_SIGNALS_BY_SECTOR:
+        grouped = defaultdict(list)
+        for s in signals:
+            group_key = "ETF" if s["ticker"] in EXTRA_TICKERS else s["sector"]
+            grouped[group_key].append(s)
+
+        sorted_groups = sorted(
+            grouped.items(),
+            key=lambda kv: (len(kv[1]), max((x["vol_ratio"] or 0.0) for x in kv[1])),
+            reverse=True,
+        )
+
+        for sec, items in sorted_groups:
+            sort_signals_inplace(items, is_buy=is_buy)
+            header = f"### ▸ {sec}（{len(items)}）"
+            cont_header = f"### ▸ {sec}（續）"
+            cards = [format_stock_card(s, is_buy=is_buy, include_sector=False) for s in items]
+
+            first_pair = f"{header}\n{cards[0]}"
+            sep_len = 2 if blocks else 0
+            if blocks and length + sep_len + len(first_pair) > max_chars:
+                pages.append("\n\n".join(blocks))
+                blocks, length = [], 0
+
+            blocks.append(first_pair)
+            length += (2 if len(blocks) > 1 else 0) + len(first_pair)
+
+            for card in cards[1:]:
+                if length + 2 + len(card) > max_chars:
+                    pages.append("\n\n".join(blocks))
+                    cont_block = f"{cont_header}\n{card}"
+                    blocks = [cont_block]
+                    length = len(cont_block)
+                else:
+                    blocks.append(card)
+                    length += 2 + len(card)
+
+        if blocks:
+            pages.append("\n\n".join(blocks))
+        footer_hint = f"按板塊分組（{sort_hint}）｜ {legend}"
+    else:
+        sorted_sigs = list(signals)
+        sort_signals_inplace(sorted_sigs, is_buy=is_buy)
+        for s in sorted_sigs:
+            card = format_stock_card(s, is_buy=is_buy, include_sector=True)
+            sep_len = 2 if blocks else 0
+            if blocks and length + sep_len + len(card) > max_chars:
+                pages.append("\n\n".join(blocks))
+                blocks, length = [card], len(card)
+            else:
+                blocks.append(card)
+                length += sep_len + len(card)
+
+        if blocks:
+            pages.append("\n\n".join(blocks))
+        footer_hint = f"全局按{sort_hint} ｜ {legend}"
+
+    embeds = []
+    for idx, desc in enumerate(pages, start=1):
+        suffix = f"（{idx}/{len(pages)}）" if len(pages) > 1 else ""
+        embeds.append({
+            "title": f"{MODE_TAG} {'▲ 今日黃金交叉' if is_buy else '▼ 今日死亡交叉'}（共 {len(signals)} 隻）{suffix}",
+            "description": desc.strip(),
+            "color": 0x36F5EC if is_buy else 0xE836F5,
+            "footer": {"text": f"{footer_hint} ｜ {INTERVAL}"},
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        })
+    return embeds
+
+
+def send_discord_report(
+    results: list[dict],
+    new_signals: list[dict],
+    filtered_out: list[tuple[dict, list[str]]],
+    latest_bar: str,
+    bench_latest_ret: float | None,
+    include_summary: bool,
+) -> bool:
+    bull_cnt = sum(1 for r in results if r["is_bull"])
+    bear_cnt = len(results) - bull_cnt
+    bull_pct = bull_cnt / len(results) * 100
+
+    buys = [s for s in new_signals if s["signal"] == "BUY"]
+    sells = [s for s in new_signals if s["signal"] == "SELL"]
+    filtered_buys = [(r, rs) for r, rs in filtered_out if r["signal"] == "BUY"]
+    filtered_sells = [(r, rs) for r, rs in filtered_out if r["signal"] == "SELL"]
+
+    embeds: list[dict] = []
+
+    if include_summary:
+        sector_block = build_sector_breadth_block(results, new_signals)
+        agg_label = "中位數" if SECTOR_RS_AGG == "median" else "平均"
+        sector_title = f"### 各板塊多頭與 {RS_PERIOD_LABEL}{agg_label} RS"
+
+        cap_label = f"市值 ≥ ${MIN_MARKET_CAP / 1e9:.1f}B" if MIN_MARKET_CAP > 0 else "不限市值"
+        universe_desc = f"價 ≥ ${MIN_PRICE:.0f} · 3M量 ≥ {MIN_AVG_VOL_3M / 1e6:.1f}M · {cap_label}"
+        signal_filter_desc = format_active_filter_text()
+        bench_line = (
+            f"-# 基準：{RS_BENCHMARK} 近 {RS_PERIOD_LABEL}報酬 {bench_latest_ret:+.2f}%\n"
+            if bench_latest_ret is not None
+            else ""
+        )
+
+        buy_note = f"（濾走 {len(filtered_buys)}）" if filtered_buys else ""
+        sell_note = f"（濾走 {len(filtered_sells)}）" if filtered_sells else ""
+
+        filtered_preview = ""
+        if SHOW_FILTERED_IN_SUMMARY and filtered_buys:
+            preview_items = [f"{r['ticker']}({'/'.join(rs)})" for r, rs in filtered_buys[:6]]
+            more_txt = f" 等 {len(filtered_buys)} 隻" if len(filtered_buys) > 6 else ""
+            filtered_preview = f"\n-# 已過濾金叉：{'、'.join(preview_items)}{more_txt}"
+
+        embeds.append({
+            "title": f"{MODE_TAG} 📊 美股 EMA 交叉與板塊寬度｜{latest_bar}",
+            "description": (
+                f"🟢 多頭 **{bull_cnt}** 隻 ({bull_pct:.1f}%) 🔴 空頭 **{bear_cnt}** 隻 ({100 - bull_pct:.1f}%)\n"
+                f"⚡ 金叉 **{len(buys)}** 隻{buy_note} 死叉 **{len(sells)}** 隻{sell_note}\n"
+                f"{bench_line}\n"
+                f"{sector_title}\n"
+                f"{sector_block}\n\n"
+                f"-# 池子：{universe_desc}\n"
+                f"-# 過濾：{signal_filter_desc}"
+                f"{filtered_preview}"
+            ),
+            "color": 0x1393AD if bull_cnt >= bear_cnt else 0x72219E,
+            "footer": {"text": f"已掃描 {len(results)} 隻美股（含 ETF）｜ 週期：{INTERVAL}"},
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        })
+
+    embeds.extend(build_signal_list_embeds(buys, is_buy=True))
+    embeds.extend(build_signal_list_embeds(sells, is_buy=False))
+
+    if not embeds:
+        return False
+    return post_discord(DISCORD_WEBHOOK_URL, embeds, username=f"EMA Cross Bot {MODE_TAG}")
+
+
+def main() -> None:
+    if ERROR_MARKER.exists():
+        ERROR_MARKER.unlink()
+
+    print(
+        f"啟動美股 EMA 交叉掃描：SCAN_MODE={SCAN_MODE} "
+        f"(INTERVAL={INTERVAL}, PERIOD={PERIOD}, FORCE_SEND={FORCE_SEND})"
+    )
+    state = load_state()
+    tickers, sector_map, screen_errors = screen_us_universe_with_sectors()
+    if len(tickers) <= len(EXTRA_TICKERS):
+        raise RuntimeError("11 大板塊預篩均未搵到符合條件嘅美股，請檢查篩選門檻或 Yahoo 連線狀態。")
+
+    data_map, ticker_errors = fetch_batch_with_fallback(tickers, period=PERIOD, interval=INTERVAL)
+    all_errors = [*screen_errors, *ticker_errors]
+
+    # 計算 SPY 報酬基準（零額外請求）
+    bench_ret_map, bench_latest_ret = build_benchmark_returns(data_map, period=PERIOD, interval=INTERVAL)
+
+    results = []
+    new_signals = []
+    filtered_out: list[tuple[dict, list[str]]] = []
+
+    for ticker in tickers:
+        df = data_map.get(ticker)
+        if df is None:
+            continue
+
+        sector = sector_map.get(ticker, "其他")
+        res, err = analyze_dataframe(ticker, sector, df, bench_ret_map, bench_latest_ret)
+        if err:
+            all_errors.append(err)
+            continue
+
+        results.append(res)
+
+        if res["signal"]:
+            sig_token = f"{res['bar_time']}|{res['signal']}"
+            if (not FORCE_SEND) and state["signals"].get(ticker) == sig_token:
+                continue
+
+            passed, reasons = check_signal_filters(res)
+            if not passed:
+                filtered_out.append((res, reasons))
+                print(f"[{ticker}] {res['signal']} 已被過濾：{'、'.join(reasons)}")
+                continue
+
+            new_signals.append(res)
+
+    if not results:
+        raise RuntimeError("所有美股均無法獲取數據：\n" + "\n".join(all_errors[:10]))
+
+    enrich_signals_with_industry(new_signals, state["industry_cache"])
+
+    latest_bar = max(r["bar_time"] for r in results)
+    latest_date = latest_bar[:10]
+    need_summary = FORCE_SEND or (SEND_DAILY_BREADTH and (latest_date != state["last_summary_date"]))
+
+    if new_signals or need_summary:
+        sent_ok = send_discord_report(
+            results,
+            new_signals,
+            filtered_out,
+            latest_bar,
+            bench_latest_ret,
+            include_summary=need_summary,
+        )
+        if sent_ok:
+            for s in new_signals:
+                state["signals"][s["ticker"]] = f"{s['bar_time']}|{s['signal']}"
+            if need_summary:
+                state["last_summary_date"] = latest_date
+            save_state(state)
+
+            logged_cnt = append_signals_to_csv(new_signals, bench_latest_ret)
+            print(
+                f"{MODE_TAG} 完成推播（掃描 {len(results)} 隻，達標訊號 {len(new_signals)} 隻，"
+                f"寫入 CSV {logged_cnt} 筆，過濾 {len(filtered_out)} 隻，警告 {len(all_errors)} 項）。"
+            )
+    else:
+        print(f"{MODE_TAG} 最新 K 線 {latest_bar} 未有新訊號，且今日總覽已推送，無需重複通知。")
+
+    if all_errors:
+        send_partial_error_alert(all_errors)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        tb_text = traceback.format_exc()
+        print(tb_text, file=sys.stderr)
+        if send_fatal_error_alert(exc, tb_text):
+            ERROR_MARKER.write_text("1", encoding="utf-8")
+        sys.exit(1)
