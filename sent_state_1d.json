@@ -19,13 +19,16 @@
     "MMED": "Medical Instruments & Supplies",
     "MMM": "Conglomerates",
     "NAVN": "Software - Application",
+    "OBDC": "Asset Management",
     "PEP": "Beverages - Non-Alcoholic",
     "PNR": "Specialty Industrial Machinery",
     "QCOM": "Semiconductors",
     "RDDT": "Internet Content & Information",
+    "RKT": "Mortgage Finance",
     "TAL": "Education & Training Services",
     "TENB": "Software - Infrastructure",
-    "VTRS": "Drug Manufacturers - Specialty & Generic"
+    "VTRS": "Drug Manufacturers - Specialty & Generic",
+    "XEL": "Utilities - Regulated Electric"
   },
   "last_summary_date": "2026-11-27",
   "signals": {
@@ -48,12 +51,15 @@
     "MMED": "2026-11-27|BUY",
     "MMM": "2026-11-27|BUY",
     "NAVN": "2026-11-27|BUY",
+    "OBDC": "2026-11-27|BUY",
     "PEP": "2026-11-27|SELL",
     "PNR": "2026-11-27|BUY",
     "QCOM": "2026-11-27|BUY",
     "RDDT": "2026-11-27|BUY",
+    "RKT": "2026-11-27|BUY",
     "TAL": "2026-11-27|BUY",
     "TENB": "2026-11-27|BUY",
-    "VTRS": "2026-11-27|SELL"
+    "VTRS": "2026-11-27|SELL",
+    "XEL": "2026-11-27|BUY"
   }
 }
