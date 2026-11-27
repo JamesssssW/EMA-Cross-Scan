@@ -1,0 +1,78 @@
+name: US EMA Cross Alert
+
+on:
+  schedule:
+    # 只喺美股收市後執行（星期一至五 21:30 UTC）
+    # 冬令（EST）為收市後 30 分鐘；夏令（EDT）為收市後 1.5 小時，全年適用
+    - cron: "30 21 * * 1-5"
+  workflow_dispatch: # 容許隨時手動撳掣測試
+
+permissions:
+  contents: write
+
+concurrency:
+  group: us-ema-cross-alert
+  cancel-in-progress: false
+
+jobs:
+  run-screener:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: pip install -U -r requirements.txt
+
+      - name: Run US EMA cross screener
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
+        run: python ema_cross_alert.py
+
+      - name: Commit updated state and signal log
+        run: |
+          FILES=""
+          [ -f sent_state.json ] && FILES="$FILES sent_state.json"
+          [ -f signals_log.csv ] && FILES="$FILES signals_log.csv"
+
+          if [ -n "$FILES" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add $FILES
+            git diff --staged --quiet || (git commit -m "chore: update alert state and signal log [skip ci]" && git push)
+          fi
+
+      - name: Notify Discord on workflow failure
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
+        run: |
+          if [ -f .error_alerted ]; then
+            echo "Python 已發送詳細錯誤警報，略過重複通知。"
+            exit 0
+          fi
+
+          WEBHOOK="${DISCORD_ERROR_WEBHOOK_URL:-$DISCORD_WEBHOOK_URL}"
+          if [ -z "$WEBHOOK" ]; then
+            echo "未設定 Discord Webhook，跳過警報。"
+            exit 0
+          fi
+
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -sS -X POST "$WEBHOOK" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"username\": \"EMA Cross Bot [Error]\",
+              \"embeds\": [{
+                \"title\": \"🚨 GitHub Actions 流程執行失敗\",
+                \"description\": \"Workflow **${{ github.workflow }}** 異常中止（可能原因：套件安裝失敗、語法錯誤或 Git 推送衝突）。\\n\\n🔗 [點此直接打開 Actions 日誌]($RUN_URL)\",
+                \"color\": 15158332
+              }]
+            }"
