@@ -5,6 +5,11 @@ on:
     # 美股收市後 21:35 UTC（錯開 1H 版嘅 21:30，減低 Git 推送衝突）
     - cron: "35 21 * * 1-5"
   workflow_dispatch:
+    inputs:
+      force_send:
+        description: "強制重推 Discord 報告（忽略今日已推送紀錄）"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -28,7 +33,7 @@ jobs:
           python-version: "3.10"
 
       - name: Check Python syntax
-        run: python -m py_compile ema_cross_alert.py
+        run: python -m py_compile main.py
 
       - name: Install dependencies
         run: pip install -U -r requirements.txt
@@ -37,7 +42,8 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
-        run: python ema_cross_alert.py
+          FORCE_SEND: ${{ github.event_name == 'workflow_dispatch' && inputs.force_send || 'false' }}
+        run: python main.py
 
       - name: Commit 1D state and log
         run: |
