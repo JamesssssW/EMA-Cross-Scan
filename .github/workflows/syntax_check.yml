@@ -1,0 +1,21 @@
+name: Python Syntax Check
+
+on:
+  push:
+    paths:
+      - "ema_cross_alert.py"
+
+jobs:
+  syntax-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Check Python syntax and indentation
+        run: python -m py_compile ema_cross_alert.py
