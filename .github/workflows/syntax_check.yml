@@ -18,4 +18,56 @@ jobs:
           python-version: "3.10"
 
       - name: Check Python syntax and indentation
-        run: python -m py_compile ema_cross_alert.py
+        run: |
+          python -m py_compile ema_cross_alert.py 2> syntax_err.txt || (cat syntax_err.txt && exit 1)
+
+      - name: Notify Discord on syntax error
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python - << 'EOF'
+          import json
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          webhook = os.getenv("DISCORD_ERROR_WEBHOOK_URL") or os.getenv("DISCORD_WEBHOOK_URL")
+          if not webhook:
+              print("未設定 Discord Webhook，略過通知。")
+              raise SystemExit(0)
+
+          err_path = Path("syntax_err.txt")
+          err_text = err_path.read_text(encoding="utf-8", errors="replace").strip() if err_path.exists() else "未知語法錯誤"
+          err_text = err_text[-1500:]  # 防止訊息過長
+
+          commit_msg = (os.getenv("COMMIT_MSG") or "").splitlines()[0][:100]
+          run_url = os.getenv("RUN_URL", "")
+
+          desc = (
+              f"**提交訊息：** `{commit_msg}`\n"
+              f"🔗 [打開 Actions 日誌]({run_url})\n\n"
+              f"```python\n{err_text}\n```"
+          )
+
+          payload = {
+              "username": "EMA Cross Bot [Syntax]",
+              "embeds": [{
+                  "title": "🚨 ema_cross_alert.py 語法／縮排檢查失敗",
+                  "description": desc[:4000],
+                  "color": 0xE74C3C,
+              }],
+          }
+
+          req = urllib.request.Request(
+              webhook,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json", "User-Agent": "GitHub-Actions-SyntaxCheck"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print(f"Discord 警報已發送（HTTP {resp.status}）")
+          EOF
