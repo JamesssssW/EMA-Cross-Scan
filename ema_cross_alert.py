@@ -807,7 +807,7 @@ def sort_signals_inplace(items: list[dict], is_buy: bool) -> None:
 def build_chart_url(ticker: str) -> str:
     """根據設定生成對應平台 K 線圖網址，自動處理 BRK-B 類特殊代號"""
     provider = CHART_LINK_PROVIDER.lower()
- if provider == "futunn":
+    if provider == "futunn":
         ft_sym = quote(ticker.replace("-", "."), safe="")
         return f"https://www.futunn.com/hk/stock/{ft_sym}-US"
     if provider == "tradingview":
