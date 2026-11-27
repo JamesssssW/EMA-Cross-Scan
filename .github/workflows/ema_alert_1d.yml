@@ -1,0 +1,68 @@
+name: US EMA Cross Alert (1D)
+
+on:
+  schedule:
+    # 美股收市後 21:35 UTC（錯開 1H 版嘅 21:30，減低 Git 推送衝突）
+    - cron: "35 21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: us-ema-cross-1d
+  cancel-in-progress: false
+
+jobs:
+  run-screener-1d:
+    runs-on: ubuntu-latest
+    env:
+      SCAN_MODE: "1d"
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: pip install -U -r requirements.txt
+
+      - name: Run 1D screener
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
+        run: python ema_cross_alert.py
+
+      - name: Commit 1D state and log
+        run: |
+          FILES=""
+          [ -f sent_state_1d.json ] && FILES="$FILES sent_state_1d.json"
+          [ -f signals_log_1d.csv ] && FILES="$FILES signals_log_1d.csv"
+
+          if [ -n "$FILES" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add $FILES
+            if ! git diff --staged --quiet; then
+              git commit -m "chore(1d): update state and signal log [skip ci]"
+              git pull --rebase
+              git push
+            fi
+          fi
+
+      - name: Notify Discord on workflow failure
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
+        run: |
+          [ -f .error_alerted_1d ] && exit 0
+          WEBHOOK="${DISCORD_ERROR_WEBHOOK_URL:-$DISCORD_WEBHOOK_URL}"
+          [ -z "$WEBHOOK" ] && exit 0
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -sS -X POST "$WEBHOOK" \
+            -H "Content-Type: application/json" \
+            -d "{\"username\": \"EMA Cross Bot [1D Error]\", \"embeds\": [{\"title\": \"🚨 [1D] GitHub Actions 執行失敗\", \"description\": \"🔗 [查看日誌]($RUN_URL)\", \"color\": 15158332}]}"
