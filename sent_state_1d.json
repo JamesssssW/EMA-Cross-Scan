@@ -10,6 +10,7 @@
     "DT": "Software - Application",
     "ERAS": "Biotechnology",
     "GAP": "Apparel Retail",
+    "HON": "Conglomerates",
     "HWM": "Aerospace & Defense",
     "INFY": "Information Technology Services",
     "INTC": "Semiconductors",
@@ -28,7 +29,8 @@
     "TAL": "Education & Training Services",
     "TENB": "Software - Infrastructure",
     "VTRS": "Drug Manufacturers - Specialty & Generic",
-    "XEL": "Utilities - Regulated Electric"
+    "XEL": "Utilities - Regulated Electric",
+    "XYL": "Specialty Industrial Machinery"
   },
   "last_summary_date": "2026-11-27",
   "signals": {
@@ -42,12 +44,14 @@
     "DT": "2026-11-27|BUY",
     "ERAS": "2026-11-27|BUY",
     "GAP": "2026-11-27|BUY",
+    "HON": "2026-11-27|BUY",
     "HWM": "2026-11-27|SELL",
     "INFY": "2026-11-27|BUY",
     "INTC": "2026-11-27|BUY",
     "INVH": "2026-11-27|BUY",
     "IVZ": "2026-11-27|BUY",
     "KSS": "2026-11-27|BUY",
+    "LION": "2026-11-27|SELL",
     "MMED": "2026-11-27|BUY",
     "MMM": "2026-11-27|BUY",
     "NAVN": "2026-11-27|BUY",
@@ -60,6 +64,7 @@
     "TAL": "2026-11-27|BUY",
     "TENB": "2026-11-27|BUY",
     "VTRS": "2026-11-27|SELL",
-    "XEL": "2026-11-27|BUY"
+    "XEL": "2026-11-27|BUY",
+    "XYL": "2026-11-27|SELL"
   }
 }
