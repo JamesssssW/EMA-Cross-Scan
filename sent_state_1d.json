@@ -2,6 +2,7 @@
   "industry_cache": {
     "AM": "Oil & Gas Midstream",
     "AVPT": "Software - Infrastructure",
+    "BEKE": "Real Estate Services",
     "BRK-B": "Insurance - Diversified",
     "BSX": "Medical Devices",
     "CBRS": "Semiconductors",
@@ -36,6 +37,7 @@
   "signals": {
     "AM": "2026-11-27|BUY",
     "AVPT": "2026-11-27|BUY",
+    "BEKE": "2026-11-27|SELL",
     "BRK-B": "2026-11-27|SELL",
     "BSX": "2026-11-27|BUY",
     "CBRS": "2026-11-27|BUY",
