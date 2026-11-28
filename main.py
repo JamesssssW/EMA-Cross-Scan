@@ -85,7 +85,7 @@ SEND_DAILY_BREADTH = True         # 每日推送一次市場＋板塊寬度總�
 GROUP_SIGNALS_BY_SECTOR = True    # True = 按板塊分組（合併 ETF ＋ 防斷頭）；False = 全局排序
 SORT_SIGNALS_BY = "vol_ratio"     # 排序依據："vol_ratio" (量比優先) 或 "rs" (RS 強弱優先)
 
-CHART_LINK_PROVIDER = "futunn"    # 圖表超連結："futunn" | "tradingview" | "yahoo" | "none"
+CHART_LINK_PROVIDER = "tradingview"    # 圖表超連結："futunn" | "tradingview" | "yahoo" | "none"
 MAX_INDUSTRY_CHARS = 24           # 英文細分行業上限字元，防止長行業名喺手機折行
 HIGH_VOL_THRESHOLD = 1.5          # 成交量達 20 期均量 1.5x 或以上加 🔥 標記
 NEAR_HIGH_PCT = -5.0              # 距離高位 5% 以內（>= -5.0%）加 🏔️ 標記
@@ -815,7 +815,7 @@ def build_chart_url(ticker: str) -> str:
         return f"https://www.futunn.com/hk/stock/{ft_sym}-US"
     if provider == "tradingview":
         tv_sym = quote(ticker.replace("-", "."), safe="")
-        return f"https://www.tradingview.com/chart/?symbol={tv_sym}"
+        return f"https://www.tradingview.com/symbols/{tv_sym}/"
     if provider == "yahoo":
         yf_sym = quote(ticker, safe="")
         return f"https://finance.yahoo.com/chart/{yf_sym}"
