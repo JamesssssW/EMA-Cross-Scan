@@ -1,4 +1,26 @@
-__pycache__/
-*.pyc
+# === 本專案執行暫存與錯誤標記檔 ===
+.error_alerted_*
+syntax_err.txt
+signals_log_1h.csv
+
+# === 本機環境變數與 Webhook 密鑰 ===
 .env
-.error_alerted
+.env.*
+
+# === Python 編譯快取與虛擬環境 ===
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+
+# === 作業系統、編輯器與 Excel 鎖定暫存檔 ===
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+~$*.csv
+~$*.xlsx
