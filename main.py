@@ -33,6 +33,7 @@ if SCAN_MODE == "1h":
     SKIP_FORMING_BAR = True           # 盤中跳過未收完 K 線；收市後自動讀最後一支
     BUY_MAX_PCT_CHG: float | None = 4.0   # 單小時升幅上限 4%
     MAX_TICKERS = 1000                # 1H 每小時跑一次，設 1,000 隻平衡速度同額度
+    ENABLE_CSV_LOG = False            # 1H 模式只推播，唔寫入 signals_log_1h.csv
 else:
     INTERVAL = "1d"
     PERIOD = "1y"                     # 約 252 支日線
@@ -44,6 +45,7 @@ else:
     SKIP_FORMING_BAR = False          # 收市後直接檢查最新日線
     BUY_MAX_PCT_CHG: float | None = 8.0   # 單日升幅上限 8%
     MAX_TICKERS = 1500                # 1D 每日收市跑一次，擴大至 1,500 隻
+    ENABLE_CSV_LOG = True             # 1D 模式持續寫入 signals_log_1d.csv 作週末回測
 
 # ================= 預篩與板塊設定（純美股擴容版）=================
 # 1. Yahoo 伺服器端預篩條件（按日均成交金額排序，避免漏走高價藍籌股）
@@ -1298,7 +1300,8 @@ def main() -> None:
 
     print(
         f"啟動美股 EMA 交叉掃描：SCAN_MODE={SCAN_MODE} "
-        f"(INTERVAL={INTERVAL}, PERIOD={PERIOD}, MAX_TICKERS={MAX_TICKERS}, FORCE_SEND={FORCE_SEND})"
+        f"(INTERVAL={INTERVAL}, PERIOD={PERIOD}, MAX_TICKERS={MAX_TICKERS}, "
+        f"ENABLE_CSV_LOG={ENABLE_CSV_LOG}, FORCE_SEND={FORCE_SEND})"
     )
     state = load_state()
     tickers, sector_map, screen_errors = screen_us_universe_with_sectors()
@@ -1377,8 +1380,8 @@ def main() -> None:
     else:
         print(f"{MODE_TAG} 最新 K 線 {latest_bar} 未有新訊號，且今日總覽已推送，無需重複通知。")
 
-    # 正式環境下，無論今輪有冇發 Discord 訊息，都會將達標訊號與板塊過濾對照組寫入 CSV
-    if DISCORD_WEBHOOK_URL and (new_signals or filtered_out):
+    # 僅於啟用 CSV 留底嘅模式（1D）下寫入回測與對照組紀錄
+    if ENABLE_CSV_LOG and DISCORD_WEBHOOK_URL and (new_signals or filtered_out):
         logged_cnt = append_signals_to_csv(
             new_signals,
             filtered_out,
@@ -1389,6 +1392,11 @@ def main() -> None:
         print(
             f"{MODE_TAG} 留底完成（掃描 {len(results)} 隻，達標訊號 {len(new_signals)} 隻，"
             f"寫入 CSV {logged_cnt} 筆，過濾 {len(filtered_out)} 隻，警告 {len(all_errors)} 項）。"
+        )
+    elif (not ENABLE_CSV_LOG) and (new_signals or need_summary):
+        print(
+            f"{MODE_TAG} 推播完成（掃描 {len(results)} 隻，達標訊號 {len(new_signals)} 隻，"
+            f"已停用 CSV 留底，過濾 {len(filtered_out)} 隻，警告 {len(all_errors)} 項）。"
         )
 
     if all_errors:
