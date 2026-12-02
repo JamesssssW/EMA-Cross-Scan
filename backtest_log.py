@@ -13,7 +13,7 @@ import yfinance as yf
 # ================= 回測與推播設定 =================
 BACKTEST_MODES = [
     m.strip().lower()
-    for m in os.getenv("BACKTEST_MODES", "1d,1h").split(",")
+    for m in os.getenv("BACKTEST_MODES", "1d").split(",")
     if m.strip().lower() in ("1d", "1h")
 ] or ["1d"]
 
