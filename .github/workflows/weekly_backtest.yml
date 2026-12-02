@@ -10,14 +10,6 @@ on:
         description: "回測最近幾多日（填 0 代表統計全部歷史）"
         type: string
         default: "90"
-      target_modes:
-        description: "要回測嘅模式"
-        type: choice
-        options:
-          - "1d,1h"
-          - "1d"
-          - "1h"
-        default: "1d,1h"
 
 concurrency:
   group: us-ema-weekly-backtest
@@ -47,7 +39,7 @@ jobs:
           DISCORD_WEBHOOK_URL_BACKTEST: ${{ secrets.DISCORD_WEBHOOK_URL_BACKTEST }}
           DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
           BACKTEST_LOOKBACK_DAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.lookback_days || '90' }}
-          BACKTEST_MODES: ${{ github.event_name == 'workflow_dispatch' && inputs.target_modes || '1d,1h' }}
+          BACKTEST_MODES: "1d"
         run: python backtest_log.py
 
       - name: Notify Discord on workflow failure
