@@ -20,6 +20,7 @@ BACKTEST_MODES = [
 # 回測窗口（日曆日）：預設統計最近 90 日紀錄；設 0 代表統計全部歷史
 LOOKBACK_DAYS = int(os.getenv("BACKTEST_LOOKBACK_DAYS", "90") or "90")
 HORIZONS = (5, 10, 20)            # 計算訊號後 5 / 10 / 20 個交易日表現
+BENCHMARK_TICKER = "SPY"          # 超額報酬（Alpha）基準代號
 BATCH_SIZE = 50
 BATCH_SLEEP_SEC = 1.2
 ERROR_MARKER = Path(".error_alerted_backtest")
@@ -45,22 +46,48 @@ def get_actions_run_url() -> str:
     return ""
 
 
+def calc_embed_chars(embed: dict) -> int:
+    """計算單張 Embed 實際佔用字元數，配合 5,500 字元分批保護"""
+    total = len(embed.get("title", "")) + len(embed.get("description", ""))
+    total += len(embed.get("footer", {}).get("text", ""))
+    for field in embed.get("fields", []):
+        total += len(field.get("name", "")) + len(field.get("value", ""))
+    return total
+
+
 def post_discord(webhook_url: str, embeds: list[dict], username: str = "EMA Backtest Bot") -> bool:
+    """發送 Discord Webhook，同時受單次最多 10 張卡及 5,500 字元上限保護"""
     if not webhook_url:
         print("未設定 Discord Webhook，改為終端機預覽：")
         for e in embeds:
             print(f"\n=== {e.get('title')} ===\n{e.get('description')}")
         return False
 
-    for i in range(0, len(embeds), 10):
+    batch: list[dict] = []
+    batch_chars = 0
+
+    def flush_batch() -> None:
+        nonlocal batch, batch_chars
+        if not batch:
+            return
         resp = requests.post(
             webhook_url,
-            json={"username": username, "embeds": embeds[i:i + 10]},
+            json={"username": username, "embeds": batch},
             timeout=15,
         )
         resp.raise_for_status()
-        if i + 10 < len(embeds):
+        batch = []
+        batch_chars = 0
+
+    for embed in embeds:
+        e_chars = calc_embed_chars(embed)
+        if batch and (len(batch) >= 10 or batch_chars + e_chars > 5500):
+            flush_batch()
             time.sleep(0.5)
+        batch.append(embed)
+        batch_chars += e_chars
+
+    flush_batch()
     return True
 
 
@@ -84,25 +111,41 @@ def send_fatal_error_alert(exc: Exception, tb_str: str) -> bool:
         return False
 
 
-def normalize_close_series(df: pd.DataFrame | None) -> pd.Series | None:
+def normalize_ohlc_df(df: pd.DataFrame | None) -> pd.DataFrame | None:
+    """保留前復權 High / Low / Close，並校正盤中高低價微誤差"""
     if df is None or df.empty or "Close" not in df.columns:
         return None
-    s = df["Close"]
-    if isinstance(s, pd.DataFrame):
-        s = s.iloc[:, 0]
-    s = pd.to_numeric(s, errors="coerce").dropna()
-    if s.empty:
+
+    cols = {}
+    for col in ("High", "Low", "Close"):
+        if col in df.columns:
+            s = df[col]
+            if isinstance(s, pd.DataFrame):
+                s = s.iloc[:, 0]
+            cols[col] = pd.to_numeric(s, errors="coerce")
+
+    if "Close" not in cols:
         return None
 
-    idx = pd.to_datetime(s.index)
+    sub = pd.DataFrame(cols).dropna(subset=["Close"])
+    if sub.empty:
+        return None
+
+    # 若個別股票缺失 High / Low 則退回用 Close 補齊，確保 High >= Close >= Low
+    sub["High"] = sub["High"].fillna(sub["Close"]) if "High" in sub else sub["Close"]
+    sub["Low"] = sub["Low"].fillna(sub["Close"]) if "Low" in sub else sub["Close"]
+    sub["High"] = sub[["High", "Close"]].max(axis=1)
+    sub["Low"] = sub[["Low", "Close"]].min(axis=1)
+
+    idx = pd.to_datetime(sub.index)
     if idx.tz is not None:
         idx = idx.tz_localize(None)
-    s.index = idx.normalize()
-    s = s[~s.index.duplicated(keep="last")].sort_index()
-    return s
+    sub.index = idx.normalize()
+    sub = sub[~sub.index.duplicated(keep="last")].sort_index()
+    return sub[["High", "Low", "Close"]]
 
 
-def extract_close_series(raw_df: pd.DataFrame | None, ticker: str, chunk_size: int) -> pd.Series | None:
+def extract_ohlc_df(raw_df: pd.DataFrame | None, ticker: str, chunk_size: int) -> pd.DataFrame | None:
     if raw_df is None or raw_df.empty:
         return None
     if isinstance(raw_df.columns, pd.MultiIndex):
@@ -118,12 +161,12 @@ def extract_close_series(raw_df: pd.DataFrame | None, ticker: str, chunk_size: i
         sub = raw_df
     else:
         return None
-    return normalize_close_series(sub)
+    return normalize_ohlc_df(sub)
 
 
-def fetch_daily_closes(tickers: list[str], start_date: pd.Timestamp) -> dict[str, pd.Series]:
-    """批量拉取前復權日線收市價，確保拆股／派息唔會扭曲報酬計算"""
-    close_map: dict[str, pd.Series] = {}
+def fetch_daily_ohlc(tickers: list[str], start_date: pd.Timestamp) -> dict[str, pd.DataFrame]:
+    """批量拉取前復權日線 High / Low / Close，用於計算到期報酬、Alpha、MAE 與 MFE"""
+    ohlc_map: dict[str, pd.DataFrame] = {}
     start_str = (start_date - timedelta(days=5)).strftime("%Y-%m-%d")
     unique_tickers = sorted(set(tickers))
 
@@ -140,27 +183,57 @@ def fetch_daily_closes(tickers: list[str], start_date: pd.Timestamp) -> dict[str
                 progress=False,
             )
             for t in chunk:
-                s = extract_close_series(raw_df, t, len(chunk))
-                if s is not None:
-                    close_map[t] = s
+                sub = extract_ohlc_df(raw_df, t, len(chunk))
+                if sub is not None:
+                    ohlc_map[t] = sub
         except Exception as e:
             print(f"[WARN] 第 {i // BATCH_SIZE + 1} 批下載失敗：{e}", file=sys.stderr)
 
         if i + BATCH_SIZE < len(unique_tickers):
             time.sleep(BATCH_SLEEP_SEC)
 
-    return close_map
+    return ohlc_map
 
 
-def calc_stats(rets: list[float]) -> dict | None:
-    if not rets:
+def get_bench_ret(
+    bench_close: pd.Series | None,
+    entry_date: pd.Timestamp,
+    exit_date: pd.Timestamp,
+) -> float | None:
+    """按個股實際進場日與到期日對齊計算同期基準（SPY）報酬，避免停牌導致日期錯位"""
+    if bench_close is None or bench_close.empty:
         return None
+
+    p0 = int(bench_close.index.searchsorted(entry_date))
+    p1 = int(bench_close.index.searchsorted(exit_date))
+    if p0 >= len(bench_close) or p1 >= len(bench_close):
+        return None
+    if abs((bench_close.index[p0] - entry_date).days) > 4:
+        return None
+    if abs((bench_close.index[p1] - exit_date).days) > 4:
+        return None
+
+    c0 = float(bench_close.iloc[p0])
+    c1 = float(bench_close.iloc[p1])
+    if c0 <= 0:
+        return None
+    return (c1 / c0 - 1.0) * 100.0
+
+
+def calc_stats(trades: list[tuple[float, float, float, float | None]]) -> dict | None:
+    """統計勝率、報酬、盈虧比、MAE/MFE，以及相對 SPY 嘅 Alpha 與跑贏大市比率"""
+    if not trades:
+        return None
+
+    rets = [t[0] for t in trades]
+    maes = [t[1] for t in trades]
+    mfes = [t[2] for t in trades]
+    alphas = [t[3] for t in trades if t[3] is not None]
+
     n = len(rets)
     wins = [r for r in rets if r > 0]
     losses = [r for r in rets if r <= 0]
-    win_rate = len(wins) / n * 100.0
-    avg_ret = float(np.mean(rets))
-    med_ret = float(np.median(rets))
+    win_maes = [mae for ret, mae, _, _ in trades if ret > 0]
 
     rr = None
     if wins and losses:
@@ -168,23 +241,42 @@ def calc_stats(rets: list[float]) -> dict | None:
         if avg_loss > 0:
             rr = float(np.mean(wins)) / avg_loss
 
+    # MAE 為負數，取第 20 百分位 = 80% 贏錢單喺持有期內嘅盤中最大回撤都無跌穿呢個位
+    win_mae_p80 = float(np.percentile(win_maes, 20)) if win_maes else None
+    avg_alpha = float(np.mean(alphas)) if alphas else None
+    beat_spy_rate = (sum(1 for a in alphas if a > 0) / len(alphas) * 100.0) if alphas else None
+
     return {
         "n": n,
-        "win_rate": win_rate,
-        "avg_ret": avg_ret,
-        "med_ret": med_ret,
+        "win_rate": len(wins) / n * 100.0,
+        "avg_ret": float(np.mean(rets)),
+        "med_ret": float(np.median(rets)),
         "rr": rr,
+        "avg_mae": float(np.mean(maes)),
+        "avg_mfe": float(np.mean(mfes)),
+        "med_mfe": float(np.median(mfes)),
+        "win_mae_p80": win_mae_p80,
+        "avg_alpha": avg_alpha,
+        "beat_spy_rate": beat_spy_rate,
     }
 
 
-def fmt_stats_line(stats: dict) -> str:
+def fmt_stats_lines(stats: dict) -> list[str]:
+    """針對手機 Discord 寬度格式化為精簡多行"""
     rr_txt = f"{stats['rr']:.2f}" if stats["rr"] is not None else "∞"
-    return (
-        f"勝率 **{stats['win_rate']:.1f}%** · "
-        f"均報 **{stats['avg_ret']:+.2f}%** · "
-        f"中位 {stats['med_ret']:+.2f}% · "
-        f"盈虧比 {rr_txt}"
-    )
+    out = [
+        f"勝率 **{stats['win_rate']:.1f}%** · 均報 **{stats['avg_ret']:+.2f}%** · 盈虧比 {rr_txt}",
+    ]
+    if stats["avg_alpha"] is not None and stats["beat_spy_rate"] is not None:
+        out.append(
+            f"⚡ 均Alpha **{stats['avg_alpha']:+.2f}%** · 跑贏{BENCHMARK_TICKER} **{stats['beat_spy_rate']:.0f}%**"
+        )
+    out.append(f"📉 均MAE **{stats['avg_mae']:.1f}%** · 📈 均MFE **+{stats['avg_mfe']:.1f}%**")
+    if stats["win_mae_p80"] is not None:
+        out.append(
+            f"-# 止損參考：8成贏單回撤 ≤ {abs(stats['win_mae_p80']):.1f}% · 中位浮盈 +{stats['med_mfe']:.1f}%"
+        )
+    return out
 
 
 def evaluate_mode(mode: str) -> dict | None:
@@ -223,15 +315,19 @@ def evaluate_mode(mode: str) -> dict | None:
 
     tickers = buys["ticker"].dropna().astype(str).unique().tolist()
     min_date = buys["sig_date"].min()
-    close_map = fetch_daily_closes(tickers, min_date)
 
-    # 收集各持有期報酬
-    group_rets: dict[str, dict[int, list[float]]] = {
+    # 將基準 SPY 一併放入同一批下載，唔會額外增加請求次數
+    ohlc_map = fetch_daily_ohlc(tickers + [BENCHMARK_TICKER], min_date)
+    bench_ohlc = ohlc_map.get(BENCHMARK_TICKER)
+    bench_close = bench_ohlc["Close"] if bench_ohlc is not None else None
+
+    # 儲存結構：(到期報酬%, 區間MAE%, 區間MFE%, 相對SPY超額報酬Alpha%)
+    group_trades: dict[str, dict[int, list[tuple[float, float, float, float | None]]]] = {
         "PASSED": {h: [] for h in HORIZONS},
         "FILTERED_SECTOR_ONLY": {h: [] for h in HORIZONS},
     }
-    sector_passed_10d: dict[str, list[float]] = defaultdict(list)
-    sector_passed_5d: dict[str, list[float]] = defaultdict(list)
+    sector_passed_10d: dict[str, list[tuple[float, float, float, float | None]]] = defaultdict(list)
+    sector_passed_5d: dict[str, list[tuple[float, float, float, float | None]]] = defaultdict(list)
 
     for _, row in buys.iterrows():
         ticker = str(row["ticker"])
@@ -239,30 +335,43 @@ def evaluate_mode(mode: str) -> dict | None:
         sig_date = row["sig_date"]
         sector = str(row.get("sector", "其他") or "其他")
 
-        series = close_map.get(ticker)
-        if series is None or series.empty:
+        ohlc = ohlc_map.get(ticker)
+        if ohlc is None or ohlc.empty:
             continue
 
-        pos = int(series.index.searchsorted(sig_date))
-        if pos >= len(series):
+        pos = int(ohlc.index.searchsorted(sig_date))
+        if pos >= len(ohlc):
             continue
-        if (series.index[pos] - sig_date).days > 5:
+        if (ohlc.index[pos] - sig_date).days > 5:
             continue
 
-        entry = float(series.iloc[pos])
+        entry = float(ohlc["Close"].iloc[pos])
         if entry <= 0:
             continue
+        entry_date = ohlc.index[pos]
 
         for h in HORIZONS:
-            if pos + h < len(series):
-                exit_price = float(series.iloc[pos + h])
+            if pos + h < len(ohlc):
+                window = ohlc.iloc[pos + 1 : pos + h + 1]
+                exit_price = float(ohlc["Close"].iloc[pos + h])
+                exit_date = ohlc.index[pos + h]
+                min_low = float(window["Low"].min())
+                max_high = float(window["High"].max())
+
                 ret_pct = (exit_price / entry - 1.0) * 100.0
-                group_rets[status][h].append(ret_pct)
+                mae_pct = min(0.0, (min_low / entry - 1.0) * 100.0)
+                mfe_pct = max(0.0, (max_high / entry - 1.0) * 100.0)
+
+                bench_ret = get_bench_ret(bench_close, entry_date, exit_date)
+                alpha_pct = (ret_pct - bench_ret) if bench_ret is not None else None
+                trade_tuple = (ret_pct, mae_pct, mfe_pct, alpha_pct)
+
+                group_trades[status][h].append(trade_tuple)
                 if status == "PASSED":
                     if h == 10:
-                        sector_passed_10d[sector].append(ret_pct)
+                        sector_passed_10d[sector].append(trade_tuple)
                     elif h == 5:
-                        sector_passed_5d[sector].append(ret_pct)
+                        sector_passed_5d[sector].append(trade_tuple)
 
     window_label = f"近 {LOOKBACK_DAYS} 日" if LOOKBACK_DAYS > 0 else "全歷史"
     date_span = f"{buys['sig_date'].min().strftime('%Y-%m-%d')} ～ {buys['sig_date'].max().strftime('%Y-%m-%d')}"
@@ -276,8 +385,8 @@ def evaluate_mode(mode: str) -> dict | None:
     verdict_delta: float | None = None
 
     for h in HORIZONS:
-        p_stats = calc_stats(group_rets["PASSED"][h])
-        f_stats = calc_stats(group_rets["FILTERED_SECTOR_ONLY"][h])
+        p_stats = calc_stats(group_trades["PASSED"][h])
+        f_stats = calc_stats(group_trades["FILTERED_SECTOR_ONLY"][h])
         if not p_stats and not f_stats:
             continue
 
@@ -286,34 +395,48 @@ def evaluate_mode(mode: str) -> dict | None:
 
         if p_stats:
             lines.append(f"✅ **通過過濾**（{p_stats['n']} 筆）")
-            lines.append(fmt_stats_line(p_stats))
+            lines.extend(fmt_stats_lines(p_stats))
         else:
             lines.append("✅ **通過過濾**：暫未滿期")
 
         if f_stats:
             lines.append(f"🚫 **弱板塊對照**（{f_stats['n']} 筆）")
-            lines.append(fmt_stats_line(f_stats))
+            lines.extend(fmt_stats_lines(f_stats))
         else:
             lines.append("🚫 **弱板塊對照**：暫無滿期樣本")
 
         if p_stats and f_stats:
             wr_diff = p_stats["win_rate"] - f_stats["win_rate"]
             ret_diff = p_stats["avg_ret"] - f_stats["avg_ret"]
-            tag = "👍 過濾有效" if (wr_diff >= 0 and ret_diff >= 0) else ("⚖️ 表現互有勝負" if (wr_diff >= 0 or ret_diff >= 0) else "⚠️ 逆勢反彈較強")
-            lines.append(f"-# {tag}：勝率 {wr_diff:+.1f}% · 均報 {ret_diff:+.2f}%")
-            verdict_delta = ret_diff
+            if p_stats["avg_alpha"] is not None and f_stats["avg_alpha"] is not None:
+                alpha_diff = p_stats["avg_alpha"] - f_stats["avg_alpha"]
+                alpha_part = f" · Alpha {alpha_diff:+.2f}%"
+                primary_diff = alpha_diff
+            else:
+                alpha_part = ""
+                primary_diff = ret_diff
+
+            verdict_delta = primary_diff
+            tag = (
+                "👍 過濾有效"
+                if (wr_diff >= 0 and primary_diff >= 0)
+                else ("⚖️ 表現互有勝負" if (wr_diff >= 0 or primary_diff >= 0) else "⚠️ 逆勢反彈較強")
+            )
+            lines.append(f"-# {tag}：勝率 {wr_diff:+.1f}% · 均報 {ret_diff:+.2f}%{alpha_part}")
 
     if not any_matured:
-        lines.append("\n⏳ **目前所有累積金叉仍未滿 5 個交易日**，下週末將自動產出首次勝率對比。")
+        lines.append(
+            "\n⏳ **目前所有累積金叉仍未滿 5 個交易日**，下週末將自動產出首次勝率、Alpha 與 MAE/MFE 對比。"
+        )
     else:
         # 附加通過過濾訊號嘅板塊表現排行（優先用 10 日，未滿 10 日則退回 5 日）
         use_10d = any(len(v) >= 3 for v in sector_passed_10d.values())
         sec_map = sector_passed_10d if use_10d else sector_passed_5d
         sec_h = 10 if use_10d else 5
         sec_rows = []
-        for sec, rets in sec_map.items():
-            if len(rets) >= 3:
-                st = calc_stats(rets)
+        for sec, trades in sec_map.items():
+            if len(trades) >= 3:
+                st = calc_stats(trades)
                 if st:
                     sec_rows.append((sec, st))
 
@@ -321,17 +444,22 @@ def evaluate_mode(mode: str) -> dict | None:
             sec_rows.sort(key=lambda x: (x[1]["avg_ret"], x[1]["win_rate"]), reverse=True)
             lines.append(f"\n### 🏆 通過過濾板塊表現（{sec_h} 日，樣本 ≥ 3 筆）")
             for sec, st in sec_rows[:5]:
+                a_txt = f" · α {st['avg_alpha']:+.1f}%" if st["avg_alpha"] is not None else ""
                 lines.append(
-                    f"• **{sec}**（{st['n']} 筆）：勝率 {st['win_rate']:.0f}% · 均報 **{st['avg_ret']:+.2f}%**"
+                    f"• **{sec}**（{st['n']} 筆）：勝率 {st['win_rate']:.0f}% · 均報 **{st['avg_ret']:+.2f}%**{a_txt}"
                 )
 
-    color = 0x2ECC71 if (verdict_delta is not None and verdict_delta >= 0) else (0xF39C12 if verdict_delta is not None else 0x3498DB)
+    color = (
+        0x2ECC71
+        if (verdict_delta is not None and verdict_delta >= 0)
+        else (0xF39C12 if verdict_delta is not None else 0x3498DB)
+    )
 
     return {
         "title": f"📈 [{mode.upper()}] 週末回測對比｜強勢板塊過濾驗證",
         "description": "\n".join(lines)[:4000],
         "color": color,
-        "footer": {"text": "報酬按訊號日收市價計（前復權）｜ 僅統計 BUY 黃金交叉"},
+        "footer": {"text": f"Alpha = 個股報酬 − 同期 {BENCHMARK_TICKER} ｜ 前復權日線 ｜ 僅統計 BUY"},
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
