@@ -10,7 +10,7 @@
 * **日均成交額動態選股池：** 橫跨美股 5 大交易所及 Yahoo 官方 11 大板塊，按**日均成交金額（股價 × 3 個月均量）**排序，徹底避免漏走高價藍籌股；另固定納入 **16 隻**大盤及板塊代表 ETF。
 * **複合 EMA 策略：** 計算 5/8/13/21 複合 EMA 再取 EMA(2)（`AVG_EMA`），偵測上穿／下穿 20 期移動平均線（`BOUND`），演算法與富途牛牛對齊；並自動靜默略過 K 線不足 30 支嘅新股。
 * **強勢板塊金叉過濾：** 個股金叉預設須滿足「所屬板塊多頭佔比高於 50% **或** 板塊中位數 RS 為正」先推播（16 隻 ETF 與死叉離場訊號自動豁免）。
-* **手機端 Discord 優化：** 3 行防折行微卡片、TradingView `/symbols/` 超連結優先喚醒手機 App、按板塊分組及 5,500 字元自動分批保護。
+* **手機端 Discord 優化：** 3 行防折行微卡片、富途牛牛個股超連結、按板塊分組及 5,500 字元自動分批保護。
 * **1D 週末 A/B 自動回測：** `signals_log_1d.csv` 同步留底「通過過濾（`PASSED`）」與「純被弱板塊攔截（`FILTERED_SECTOR_ONLY`）」金叉，週末自動統計訊號後 **5 / 10 / 20 個交易日**嘅勝率、均報、盈虧比、相對 SPY 超額報酬（Alpha）、MAE／MFE 及 8 成贏單回撤止損參考。
 
 ---
@@ -76,7 +76,7 @@
 | `BUY_SECTOR_MIN_RS` | `0.0` | 強勢板塊中位數 RS 門檻（%） |
 | `BUY_SECTOR_LOGIC` | `"or"` | `"or"` 滿足其一即可；改 `"and"` 需兩項同時達標 |
 | `BUY_MIN_RS_20D` / `BUY_MIN_VOL_RATIO` | `None` | 進階個股金叉過濾（設數字即啟用，例：`0.0` / `1.5`） |
-| `CHART_LINK_PROVIDER` | `"tradingview"` | 代號超連結平台：`"tradingview"` / `"futunn"` / `"yahoo"` / `"none"` |
+| `CHART_LINK_PROVIDER` | `"futunn"` | 代號超連結平台：`"tradingview"` / `"futunn"` / `"yahoo"` / `"none"` |
 | `ENABLE_CSV_LOG` | `True` (1D) / `False` (1H) | 是否寫入回測紀錄 CSV |
 | `CSV_LOG_FILTERED_SIGNALS` | `"sector_only"` | CSV 留底對照組：`"sector_only"` / `"all"` / `"none"` |
 
