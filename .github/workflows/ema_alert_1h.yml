@@ -1,9 +1,7 @@
 name: US EMA Cross Alert (1H)
 
 on:
-  schedule:
-    # 開市後每小時執行（14:30 至 21:30 UTC，即澳門／香港時間 22:30 至 05:30）
-    - cron: "30 14-21 * * 1-5"
+  # 定時排程已改由 Cloudflare Workers Cron Trigger 透過 workflow_dispatch 觸發
   workflow_dispatch:
     inputs:
       force_send:
