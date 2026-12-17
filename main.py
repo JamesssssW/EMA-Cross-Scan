@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -166,12 +167,41 @@ CSV_HEADERS = [
     "sector_rs",
 ]
 
-if SCAN_MODE == "1h":
-    DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL_1H") or os.getenv("DISCORD_WEBHOOK_URL", "")
-else:
-    DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
+def parse_webhook_urls(*env_names: str) -> list[str]:
+    """讀取並去重指定環境變數中的 Discord Webhook URL（支援空白、逗號、分號或換行分隔）"""
+    urls: list[str] = []
+    seen: set[str] = set()
+    for name in env_names:
+        raw = os.getenv(name, "")
+        for token in re.split(r"[\s,;]+", raw.strip()):
+            if token and token not in seen:
+                seen.add(token)
+                urls.append(token)
+    return urls
 
-DISCORD_ERROR_WEBHOOK_URL = os.getenv("DISCORD_ERROR_WEBHOOK_URL") or DISCORD_WEBHOOK_URL
+
+if SCAN_MODE == "1h":
+    DISCORD_WEBHOOK_URLS = (
+        parse_webhook_urls("DISCORD_WEBHOOK_URL_1H", "DISCORD_WEBHOOK_URL_1H_2", "DISCORD_WEBHOOK_URLS_1H")
+        or parse_webhook_urls("DISCORD_WEBHOOK_URL")
+    )
+else:
+    DISCORD_WEBHOOK_URLS = parse_webhook_urls(
+        "DISCORD_WEBHOOK_URL",
+        "DISCORD_WEBHOOK_URL_2",
+        "DISCORD_WEBHOOK_URL_3",
+        "DISCORD_WEBHOOK_URLS",
+        "DISCORD_WEBHOOK_URL_1D",
+        "DISCORD_WEBHOOK_URL_1D_2",
+        "DISCORD_WEBHOOK_URLS_1D",
+    )
+
+DISCORD_WEBHOOK_URL = DISCORD_WEBHOOK_URLS[0] if DISCORD_WEBHOOK_URLS else ""
+DISCORD_ERROR_WEBHOOK_URLS = (
+    parse_webhook_urls("DISCORD_ERROR_WEBHOOK_URL", "DISCORD_ERROR_WEBHOOK_URL_2")
+    or DISCORD_WEBHOOK_URLS
+)
+DISCORD_ERROR_WEBHOOK_URL = DISCORD_ERROR_WEBHOOK_URLS[0] if DISCORD_ERROR_WEBHOOK_URLS else ""
 # ===========================================================
 
 
@@ -193,40 +223,62 @@ def calc_embed_chars(embed: dict) -> int:
     return total
 
 
-def post_discord(webhook_url: str, embeds: list[dict], username: str = "EMA Cross Bot") -> bool:
-    """發送 Discord Webhook，同時受單次最多 10 張卡及 5,500 字元上限保護"""
-    if not webhook_url:
+def post_discord(
+    webhook_urls: str | list[str],
+    embeds: list[dict],
+    username: str = "EMA Cross Bot",
+) -> bool:
+    """發送 Discord Webhook（支援多組 URL），同時受單次最多 10 張卡及 5,500 字元上限保護"""
+    targets = [webhook_urls] if isinstance(webhook_urls, str) else list(webhook_urls)
+    targets = [u.strip() for u in targets if u and u.strip()]
+
+    if not targets:
         print(f"{MODE_TAG} 未設定 Discord Webhook，改為終端機預覽：")
         for e in embeds:
             print(f"- {e.get('title')}")
         return False
 
+    batches: list[list[dict]] = []
     batch: list[dict] = []
     batch_chars = 0
-
-    def flush_batch() -> None:
-        nonlocal batch, batch_chars
-        if not batch:
-            return
-        resp = requests.post(
-            webhook_url,
-            json={"username": username, "embeds": batch},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        batch = []
-        batch_chars = 0
 
     for embed in embeds:
         e_chars = calc_embed_chars(embed)
         if batch and (len(batch) >= 10 or batch_chars + e_chars > 5500):
-            flush_batch()
-            time.sleep(0.5)
+            batches.append(batch)
+            batch = []
+            batch_chars = 0
         batch.append(embed)
         batch_chars += e_chars
 
-    flush_batch()
-    return True
+    if batch:
+        batches.append(batch)
+
+    success_count = 0
+    last_exc: Exception | None = None
+
+    for idx, webhook_url in enumerate(targets, start=1):
+        try:
+            for b_idx, payload_embeds in enumerate(batches):
+                if b_idx > 0:
+                    time.sleep(0.5)
+                resp = requests.post(
+                    webhook_url,
+                    json={"username": username, "embeds": payload_embeds},
+                    timeout=15,
+                )
+                resp.raise_for_status()
+            success_count += 1
+        except Exception as exc:
+            last_exc = exc
+            print(
+                f"{MODE_TAG} [WARN] 第 {idx}/{len(targets)} 個 Discord Webhook 發送失敗：{type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+
+    if success_count == 0 and last_exc is not None:
+        raise last_exc
+    return success_count > 0
 
 
 def send_partial_error_alert(errors: list[str]) -> None:
@@ -248,7 +300,7 @@ def send_partial_error_alert(errors: list[str]) -> None:
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
     try:
-        post_discord(DISCORD_ERROR_WEBHOOK_URL, [embed], username=f"EMA Cross Bot {MODE_TAG} [Alert]")
+        post_discord(DISCORD_ERROR_WEBHOOK_URLS, [embed], username=f"EMA Cross Bot {MODE_TAG} [Alert]")
     except Exception as e:
         print(f"發送局部錯誤警報失敗：{e}", file=sys.stderr)
 
@@ -268,7 +320,7 @@ def send_fatal_error_alert(exc: Exception, tb_str: str) -> bool:
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
     try:
-        return post_discord(DISCORD_ERROR_WEBHOOK_URL, [embed], username=f"EMA Cross Bot {MODE_TAG} [Error]")
+        return post_discord(DISCORD_ERROR_WEBHOOK_URLS, [embed], username=f"EMA Cross Bot {MODE_TAG} [Error]")
     except Exception as e:
         print(f"無法發送致命錯誤警報至 Discord：{e}", file=sys.stderr)
         return False
@@ -1291,7 +1343,7 @@ def send_discord_report(
 
     if not embeds:
         return False
-    return post_discord(DISCORD_WEBHOOK_URL, embeds, username=f"EMA Cross Bot {MODE_TAG}")
+    return post_discord(DISCORD_WEBHOOK_URLS, embeds, username=f"EMA Cross Bot {MODE_TAG}")
 
 
 def main() -> None:

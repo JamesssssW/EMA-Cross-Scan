@@ -58,7 +58,8 @@
 
 | Secret 名稱 | 是否必填 | 接收內容 | 未設定時嘅退回行為 |
 | :--- | :---: | :--- | :--- |
-| `DISCORD_WEBHOOK_URL` | **必填** | 1D 日線掃描主報告 | 改為終端機輸出預覽 |
+| `DISCORD_WEBHOOK_URL` | **必填** | 1D 日線掃描主報告（支援多個以逗號／換行分隔） | 改為終端機輸出預覽 |
+| `DISCORD_WEBHOOK_URL_2` / `_3` / `DISCORD_WEBHOOK_URLS` / `DISCORD_WEBHOOK_URL_1D_2` | 選填 | 1D 日線掃描額外同步推送頻道（不會影響 1H） | 只推播至已設定嘅 1D Webhook |
 | `DISCORD_WEBHOOK_URL_1H` | 選填 | 1H 小時線盤中掃描報告 | 自動退回發送至 `DISCORD_WEBHOOK_URL` |
 | `DISCORD_WEBHOOK_URL_BACKTEST` | 選填 | 週末 1D 回測勝率對比報告 | 自動退回發送至 `DISCORD_WEBHOOK_URL` |
 | `DISCORD_ERROR_WEBHOOK_URL` | 選填 | 語法失敗、局部抓取失敗與腳本異常警報 | 自動跟隨該任務嘅主頻道 Webhook |
