@@ -182,7 +182,12 @@ def parse_webhook_urls(*env_names: str) -> list[str]:
 
 if SCAN_MODE == "1h":
     DISCORD_WEBHOOK_URLS = (
-        parse_webhook_urls("DISCORD_WEBHOOK_URL_1H", "DISCORD_WEBHOOK_URL_1H_2", "DISCORD_WEBHOOK_URLS_1H")
+        parse_webhook_urls(
+            "DISCORD_WEBHOOK_URL_1H",
+            "DISCORD_WEBHOOK_URL_1H_2",
+            "DISCORD_WEBHOOK_URL_1H_3",
+            "DISCORD_WEBHOOK_URLS_1H",
+        )
         or parse_webhook_urls("DISCORD_WEBHOOK_URL")
     )
 else:

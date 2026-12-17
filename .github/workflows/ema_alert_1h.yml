@@ -40,6 +40,9 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_WEBHOOK_URL_1H: ${{ secrets.DISCORD_WEBHOOK_URL_1H }}
+          DISCORD_WEBHOOK_URL_1H_2: ${{ secrets.DISCORD_WEBHOOK_URL_1H_2 }}
+          DISCORD_WEBHOOK_URL_1H_3: ${{ secrets.DISCORD_WEBHOOK_URL_1H_3 }}
+          DISCORD_WEBHOOK_URLS_1H: ${{ secrets.DISCORD_WEBHOOK_URLS_1H }}
           DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
           FORCE_SEND: ${{ github.event_name == 'workflow_dispatch' && inputs.force_send || 'false' }}
         run: python main.py
@@ -61,12 +64,22 @@ jobs:
         if: failure()
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_URL_1H: ${{ secrets.DISCORD_WEBHOOK_URL_1H }}
+          DISCORD_WEBHOOK_URL_1H_2: ${{ secrets.DISCORD_WEBHOOK_URL_1H_2 }}
+          DISCORD_WEBHOOK_URL_1H_3: ${{ secrets.DISCORD_WEBHOOK_URL_1H_3 }}
+          DISCORD_WEBHOOK_URLS_1H: ${{ secrets.DISCORD_WEBHOOK_URLS_1H }}
           DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
         run: |
           [ -f .error_alerted_1h ] && exit 0
-          WEBHOOK="${DISCORD_ERROR_WEBHOOK_URL:-$DISCORD_WEBHOOK_URL}"
-          [ -z "$WEBHOOK" ] && exit 0
+          RAW_HOOKS="${DISCORD_ERROR_WEBHOOK_URL:-${DISCORD_WEBHOOK_URL_1H} ${DISCORD_WEBHOOK_URL_1H_2} ${DISCORD_WEBHOOK_URL_1H_3} ${DISCORD_WEBHOOK_URLS_1H}}"
+          WEBHOOKS=$(printf '%s\n' "$RAW_HOOKS" | tr ',;' '  ' | xargs)
+          if [ -z "$WEBHOOKS" ] && [ -z "$DISCORD_ERROR_WEBHOOK_URL" ]; then
+            WEBHOOKS=$(printf '%s\n' "$DISCORD_WEBHOOK_URL" | tr ',;' '  ' | xargs)
+          fi
+          [ -z "$WEBHOOKS" ] && exit 0
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          curl -sS -X POST "$WEBHOOK" \
-            -H "Content-Type: application/json" \
-            -d "{\"username\": \"EMA Cross Bot [1H Error]\", \"embeds\": [{\"title\": \"🚨 [1H] GitHub Actions 執行失敗\", \"description\": \"🔗 [查看日誌]($RUN_URL)\", \"color\": 15158332}]}"
+          for WH in $WEBHOOKS; do
+            curl -sS -X POST "$WH" \
+              -H "Content-Type: application/json" \
+              -d "{\"username\": \"EMA Cross Bot [1H Error]\", \"embeds\": [{\"title\": \"🚨 [1H] GitHub Actions 執行失敗\", \"description\": \"🔗 [查看日誌]($RUN_URL)\", \"color\": 15158332}]}" || true
+          done
