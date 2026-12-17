@@ -25,6 +25,10 @@
 ├── sent_state_1d.json                   # [自動更新] 1D 防重複推播狀態與細分行業快取
 ├── sent_state_1h.json                   # [自動更新] 1H 防重複推播狀態與細分行業快取
 ├── signals_log_1d.csv                   # [自動更新] 1D 金叉／死叉與板塊對照組回測紀錄
+├── cloudflare-worker/                   # Cloudflare Workers 原生綁定 GitHub 排程觸發器
+│   ├── src/index.js                     # 單一 Cron 智慧判斷美東冬/夏令並觸發對應 Action
+│   ├── wrangler.toml                    # Worker 名稱、變數與單一 Cron Trigger 設定
+│   └── README.md                        # Cloudflare 原生綁定 GitHub Repo 設定指南
 └── .github/
     └── workflows/
         ├── ema_alert_1d.yml             # 1D 日線收市掃描排程

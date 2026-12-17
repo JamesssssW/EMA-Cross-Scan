@@ -1,0 +1,28 @@
+name = "ema-cross-scheduler"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+keep_vars = true
+
+[vars]
+GITHUB_OWNER = "JamesssssW"
+GITHUB_REPO = "EMA-Cross-Scan"
+GITHUB_REF = "main"
+WORKFLOW_1D = "ema_alert_1d.yml"
+WORKFLOW_1H = "ema_alert_1h.yml"
+WORKFLOW_BACKTEST = "weekly_backtest.yml"
+BACKTEST_LOOKBACK_DAYS = "90"
+
+# 僅使用 1 個 Cron Trigger（為 Cloudflare 免費版帳號節省 5 個 Cron 配額）
+# 涵蓋：
+# - 週一至五 美東 09:30–16:30（冬夏令 13:30–21:30 UTC）→ 1H 小時線掃描
+# - 週一至五 美東 16:35（冬夏令 20:35 / 21:35 UTC）→ 1D 日線收市掃描
+# - 週六 02:00 UTC（港澳時間週六 10:00 AM）→ 週末 1D 自動回測
+# 注意：Cloudflare Cron 星期語法為 1=SUN..7=SAT，使用 mon-sat 最明確無歧義
+[triggers]
+crons = [
+  "0,30,35 2,13-21 * * mon-sat",
+]
+
+# 請透過 Cloudflare Dashboard（Settings -> Variables and Secrets）或 `wrangler secret put` 設定以下機密變數：
+# - GITHUB_TOKEN        (必填) Fine-grained PAT，需包含 JamesssssW/EMA-Cross-Scan 的 Actions: Read and write
+# - DISCORD_WEBHOOK_URL (選填) 呼叫 GitHub API 失敗時發送告警到 Discord（亦支援 DISCORD_WEBHOOK_URL_2 / DISCORD_WEBHOOK_URLS）
