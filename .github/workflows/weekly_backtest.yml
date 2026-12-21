@@ -1,9 +1,7 @@
 name: Weekly Backtest Report
 
 on:
-  schedule:
-    # 每逢星期六 02:00 UTC（澳門／香港時間星期六 10:00 AM）
-    - cron: "0 2 * * 6"
+  # 定時排程改由 Cloudflare Worker (us-market-scheduler，位於 US-Stock-RS-Bot) 於週六 02:00 UTC (HKT 10:00 AM) 透過 workflow_dispatch 觸發
   workflow_dispatch:
     inputs:
       lookback_days:
