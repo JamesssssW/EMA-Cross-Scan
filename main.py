@@ -29,11 +29,19 @@ if SCAN_MODE == "1h":
     HIGH_LOOKBACK_BARS = 440          # 3 個月高位（約 63 日 × 7 支）
     HIGH_LABEL = "3M高"
     RS_LOOKBACK_BARS = 35             # 過去 5 個交易日（1 週）相對 SPY 強弱
+    RS_LONG_LOOKBACK_BARS = 105       # 過去 15 個交易日（3 週）作 RS 早期加速對照
     RS_PERIOD_LABEL = "5 日"
     STRONG_RS_THRESHOLD = 3.0         # 1 週跑贏 SPY 達 +3.0% 加 💪
     SKIP_FORMING_BAR = True           # 盤中跳過未收完 K 線；收市後自動讀最後一支
-    BUY_MAX_PCT_CHG: float | None = 4.0   # 單小時升幅上限 4%
-    MAX_TICKERS = 1000                # 1H 每小時跑一次，設 1,000 隻平衡速度同額度
+    BUY_MAX_PCT_CHG: float | None = 4.0   # 單小時升幅安全上限 4%
+    MAX_TICKERS = 500                 # 1H 狙擊模式縮至 Top 500 最活躍股，提速減低延遲
+    MAX_BUY_SIGNALS_PER_RUN: int | None = 5   # 1H 每小時嚴格只推 Top 5 最高分盤中轉向
+    TOP_PICKS_COUNT = 5
+    HIGH_SWEET_LOW, HIGH_SWEET_HIGH = -15.0, -2.0   # 3M 高位甜區
+    BUY_MIN_PREV_STREAK: int | None = 10            # 1H 需終結至少 10 支空頭，防盤中拉鋸
+    BUY_MIN_REL_VOL: float | None = 1.2             # 1H 需同鐘點大盤標準化量比 >= 1.2x
+    BUY_MIN_CLOSE_POS: float | None = 0.55          # 1H 陽線收於 K 線上半部，防上影線誘多
+    BUY_MIN_ANNUAL_VOL: float | None = None
     ENABLE_CSV_LOG = False            # 1H 模式只推播，唔寫入 signals_log_1h.csv
 else:
     INTERVAL = "1d"
@@ -41,11 +49,19 @@ else:
     HIGH_LOOKBACK_BARS = 252          # 52 週高位
     HIGH_LABEL = "52W高"
     RS_LOOKBACK_BARS = 20             # 過去 20 個交易日相對 SPY 強弱
+    RS_LONG_LOOKBACK_BARS = 60        # 過去 60 個交易日作 RS 早期加速對照
     RS_PERIOD_LABEL = "20 日"
     STRONG_RS_THRESHOLD = 5.0         # 20 日跑贏 SPY 達 +5.0% 加 💪
     SKIP_FORMING_BAR = False          # 收市後直接檢查最新日線
-    BUY_MAX_PCT_CHG: float | None = 8.0   # 單日升幅上限 8%
+    BUY_MAX_PCT_CHG: float | None = 8.0   # 單日升幅安全上限 8%
     MAX_TICKERS = 1500                # 1D 每日收市跑一次，擴大至 1,500 隻
+    MAX_BUY_SIGNALS_PER_RUN: int | None = None
+    TOP_PICKS_COUNT = 6
+    HIGH_SWEET_LOW, HIGH_SWEET_HIGH = -25.0, -5.0   # 52W 高位甜區（防死貓跳亦防過熱）
+    BUY_MIN_PREV_STREAK: int | None = None
+    BUY_MIN_REL_VOL: float | None = None
+    BUY_MIN_CLOSE_POS: float | None = None
+    BUY_MIN_ANNUAL_VOL: float | None = 5.0          # 濾走年化波動 < 5% 嘅併購鎖價股
     ENABLE_CSV_LOG = True             # 1D 模式持續寫入 signals_log_1d.csv 作週末回測
 
 # ================= 預篩與板塊設定（純美股擴容版）=================
@@ -100,19 +116,22 @@ SECTOR_SHOW_COUNTS = False        # False = 單行一屏睇晒（手機防折行
 
 SEND_DAILY_BREADTH = True         # 每日推送一次市場＋板塊寬度總覽
 GROUP_SIGNALS_BY_SECTOR = True    # True = 按板塊分組（合併 ETF ＋ 防斷頭）；False = 全局排序
-SORT_SIGNALS_BY = "vol_ratio"     # 排序依據："vol_ratio" (量比優先) 或 "rs" (RS 強弱優先)
+SORT_SIGNALS_BY = "score"         # 排序依據："score" (防追高綜合評分) | "vol_ratio" | "rs"
 
 CHART_LINK_PROVIDER = "futunn"  # "tradingview" (/symbols/ 喚醒 App) | "futunn" | "yahoo" | "none"
 MAX_INDUSTRY_CHARS = 24              # 英文細分行業上限字元，防止長行業名喺手機折行
-HIGH_VOL_THRESHOLD = 1.5             # 成交量達 20 期均量 1.5x 或以上加 🔥 標記
+HIGH_VOL_THRESHOLD = 1.5             # 標準化量比達 1.5x 或以上加 🔥 標記
 NEAR_HIGH_PCT = -5.0                 # 距離高位 5% 以內（>= -5.0%）加 🏔️ 標記
 
-# 5. 可選訊號過濾開關（設 None 代表關閉；填數字即啟用）
-BUY_MIN_PCT_CHG: float | None = None        # 金叉：升幅下限 %（例：設 0.0 濾走跌市金叉）
-BUY_MIN_DIST_HIGH_PCT: float | None = None  # 金叉：距高位下限 %（例：設 -15.0 只推近頂 15% 內）
-BUY_MIN_VOL_RATIO: float | None = None      # 金叉：20 期均量倍數下限（1H 模式建議保持 None）
-BUY_MIN_PREV_STREAK: int | None = None      # 金叉：前段空頭最少持續期數（例：設 5 濾走短線震盪）
-BUY_MIN_RS_20D: float | None = None         # 金叉：相對 SPY 超額報酬下限 %（例：設 0.0 只推跑贏大市）
+# 5. 防假金叉、防追高與可選訊號過濾開關（設 None 代表關閉；填數字即啟用）
+BUY_REQUIRE_ABOVE_BOUND = True              # 金叉：收盤必須站上 20MA（消除 SMA20 扣抵假金叉）
+BUY_MIN_PCT_CHG: float | None = 0.0         # 金叉：濾走當日收跌假金叉（設 None 關閉）
+BUY_MAX_EXT_20_ATR: float | None = 2.0      # 短線防追高：距 20MA 上限 2.0 ATR
+BUY_MAX_EXT_50_ATR: float | None = 3.0      # 中線防追高：距 50MA 上限 3.0 ATR（擋走多頭排列已久高位股）
+BUY_MAX_BAR_ATR: float | None = 2.5         # 單期漲幅上限 2.5 ATR（波動率標準化防追高）
+BUY_MIN_DIST_HIGH_PCT: float | None = None  # 金叉：距高位下限 %（改由綜合評分甜區處理）
+BUY_MIN_VOL_RATIO: float | None = None      # 金叉：原始量比下限（建議改用 BUY_MIN_REL_VOL）
+BUY_MIN_RS_20D: float | None = None         # 金叉：相對 SPY 超額報酬下限 %
 
 # 強勢板塊金叉過濾（只套用於個股金叉；16 隻 ETF 自動豁免，死叉亦不受影響）
 BUY_REQUIRE_STRONG_SECTOR = True            # True = 啟用強勢板塊過濾；False = 關閉
@@ -123,9 +142,11 @@ BUY_SECTOR_LOGIC = "or"                     # "or" = 滿足其一即可；"and" 
 SELL_MIN_VOL_RATIO: float | None = None     # 死叉：預設不過濾，避免漏報離場訊號
 SHOW_FILTERED_IN_SUMMARY = True             # True = 喺總覽卡片底部簡要列出被過濾嘅金叉代號
 
-# 6. 細分行業按需補查保護參數（已隨池子擴容調高）
+# 6. 細分行業與基本面按需補查保護參數（複用同一通 yf.Ticker.info，零額外 API 請求）
 MAX_INDUSTRY_LOOKUPS = 80
 INDUSTRY_LOOKUP_SLEEP_SEC = 0.35
+FUNDAMENTAL_CACHE_TTL_DAYS = 7              # 基本面與財報日快取 7 日
+EARNINGS_WARN_CALENDAR_DAYS = 7             # 未來 7 個日曆日（約 5 個交易日）內公佈財報標記 ⚠️
 
 # 7. 批量下載與容錯參數
 BATCH_SIZE = 50
@@ -133,15 +154,16 @@ BATCH_SLEEP_SEC = 1.5
 FETCH_RETRIES = 3
 RETRY_BASE_DELAY = 2
 MAX_FALLBACK_TICKERS = 40
-MIN_REQUIRED_BARS = max(30, RS_LOOKBACK_BARS + 5)
+MIN_REQUIRED_BARS = max(55, RS_LOOKBACK_BARS + 5)
 
 # 8. 獨立狀態檔、回測日誌與 Webhook 設定（1d 與 1h 完全隔離）
 STATE_FILE = Path(f"sent_state_{SCAN_MODE}.json")
+STATE_1D_FILE = Path("sent_state_1d.json")  # 1H 模式唯讀複用 1D 嘅基本面/財報快取
 LOG_FILE = Path(f"signals_log_{SCAN_MODE}.csv")
 ERROR_MARKER = Path(f".error_alerted_{SCAN_MODE}")
 
-# CSV 留底被過濾訊號範圍："sector_only" (對照回測推薦) | "all" | "none"
-CSV_LOG_FILTERED_SIGNALS = "sector_only"
+# CSV 留底被過濾訊號範圍："sector_and_extended" (對照回測推薦) | "sector_only" | "all" | "none"
+CSV_LOG_FILTERED_SIGNALS = "sector_and_extended"
 
 CSV_HEADERS = [
     "logged_at_utc",
@@ -165,6 +187,15 @@ CSV_HEADERS = [
     "filter_reasons",
     "sector_bull_pct",
     "sector_rs",
+    "score",
+    "setup_type",
+    "ext_20_atr",
+    "ext_50_atr",
+    "vcp_ratio",
+    "rel_vol",
+    "rs_accel",
+    "earnings_soon",
+    "fund_tags",
 ]
 
 def parse_webhook_urls(*env_names: str) -> list[str]:
@@ -424,7 +455,7 @@ def normalize_ohlcv_df(df: pd.DataFrame | None) -> pd.DataFrame | None:
     if df is None or df.empty or "Close" not in df.columns:
         return None
     sub = df.copy()
-    for col in ("Close", "High", "Volume"):
+    for col in ("Open", "High", "Low", "Close", "Volume"):
         if col in sub.columns and isinstance(sub[col], pd.DataFrame):
             sub[col] = sub[col].iloc[:, 0]
     sub = sub.dropna(subset=["Close"])
@@ -548,93 +579,253 @@ def get_closed_bar_index(df: pd.DataFrame) -> int:
     return -2
 
 
-def build_benchmark_returns(
+def calc_vol_ratio_series(df: pd.DataFrame, interval: str) -> pd.Series:
+    """
+    計算穩健相對量比：
+    - 1D：成交量 / 20 日中位數成交量（避免單日財報或調倉爆量拉偏均值）
+    - 1H：按同鐘點（HH:MM）計算近 20 次中位數（消除開盤爆量、午盤縮量及 15:30 半小時 K 線失真）
+    """
+    if "Volume" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+
+    vol = pd.to_numeric(df["Volume"], errors="coerce")
+    if interval == "1h" and isinstance(df.index, pd.DatetimeIndex):
+        slot_key = df.index.strftime("%H:%M")
+        slot_med = vol.groupby(slot_key).transform(
+            lambda s: s.rolling(window=20, min_periods=5).median()
+        )
+        fallback_med = vol.rolling(window=20, min_periods=10).median()
+        base_vol = slot_med.where(slot_med > 0, fallback_med)
+    else:
+        base_vol = vol.rolling(window=20, min_periods=10).median()
+
+    return pd.Series(np.where(base_vol > 0, vol / base_vol, np.nan), index=df.index)
+
+
+def build_benchmark_context(
     data_map: dict[str, pd.DataFrame],
     period: str,
     interval: str,
-) -> tuple[dict[str, float], float | None]:
-    """複用批量下載嘅 SPY 數據計 RS 報酬基準（零額外請求）；若缺失則自動單獨補抓"""
+) -> dict:
+    """複用批量下載嘅 SPY 數據計短/長週期 RS、大盤量比與 SMA50 環境狀態（零額外請求）"""
+    empty_ctx = {
+        "ret_map": {},
+        "latest_ret": None,
+        "ret_long_map": {},
+        "latest_ret_long": None,
+        "vol_ratio_map": {},
+        "latest_vol_ratio": None,
+        "above_sma50": None,
+    }
     bench_df = data_map.get(RS_BENCHMARK)
     if bench_df is None:
         try:
             bench_df = fetch_single_with_retry(RS_BENCHMARK, period=period, interval=interval)
         except Exception as e:
             print(f"[WARN] 無法取得基準 {RS_BENCHMARK} 數據，今輪略過 RS 計算：{e}", file=sys.stderr)
-            return {}, None
+            return empty_ctx
 
     bench_close = pd.to_numeric(bench_df["Close"], errors="coerce")
     bench_ret = bench_close.pct_change(RS_LOOKBACK_BARS) * 100
-    fmt = "%Y-%m-%d %H:%M" if interval != "1d" else "%Y-%m-%d"
+    bench_ret_long = bench_close.pct_change(RS_LONG_LOOKBACK_BARS) * 100
+    bench_vol_ratio = calc_vol_ratio_series(bench_df, interval)
+    bench_sma50 = bench_close.rolling(window=50, min_periods=30).mean()
 
-    ret_map = {
+    fmt = "%Y-%m-%d %H:%M" if interval != "1d" else "%Y-%m-%d"
+    ret_map = {idx.strftime(fmt): float(val) for idx, val in bench_ret.items() if pd.notna(val)}
+    ret_long_map = {idx.strftime(fmt): float(val) for idx, val in bench_ret_long.items() if pd.notna(val)}
+    vol_ratio_map = {
         idx.strftime(fmt): float(val)
-        for idx, val in bench_ret.items()
-        if pd.notna(val)
+        for idx, val in bench_vol_ratio.items()
+        if pd.notna(val) and val > 0
     }
 
     target_idx = get_closed_bar_index(bench_df)
-    latest_ret = (
-        float(bench_ret.iloc[target_idx])
-        if len(bench_ret) >= abs(target_idx) and pd.notna(bench_ret.iloc[target_idx])
+    has_idx = len(bench_df) >= abs(target_idx)
+    latest_ret = float(bench_ret.iloc[target_idx]) if has_idx and pd.notna(bench_ret.iloc[target_idx]) else None
+    latest_ret_long = (
+        float(bench_ret_long.iloc[target_idx])
+        if has_idx and pd.notna(bench_ret_long.iloc[target_idx])
         else None
     )
-    return ret_map, latest_ret
+    latest_vol_ratio = (
+        float(bench_vol_ratio.iloc[target_idx])
+        if has_idx and pd.notna(bench_vol_ratio.iloc[target_idx]) and bench_vol_ratio.iloc[target_idx] > 0
+        else None
+    )
+    above_sma50 = (
+        bool(bench_close.iloc[target_idx] >= bench_sma50.iloc[target_idx])
+        if has_idx and pd.notna(bench_sma50.iloc[target_idx])
+        else None
+    )
+
+    return {
+        "ret_map": ret_map,
+        "latest_ret": latest_ret,
+        "ret_long_map": ret_long_map,
+        "latest_ret_long": latest_ret_long,
+        "vol_ratio_map": vol_ratio_map,
+        "latest_vol_ratio": latest_vol_ratio,
+        "above_sma50": above_sma50,
+    }
 
 
-def enrich_signals_with_industry(
+def _extract_fundamental_snapshot(info: dict) -> dict:
+    """從 yf.Ticker.info 提取財報時間與風格標籤（零額外 API 請求）"""
+    tags: list[str] = []
+    rev_g = info.get("revenueGrowth")
+    earn_g = info.get("earningsGrowth")
+    roe = info.get("returnOnEquity")
+    gross_m = info.get("grossMargins")
+    fwd_pe = info.get("forwardPE")
+    fcf = info.get("freeCashflow")
+    mcap = info.get("marketCap")
+    short_pct = info.get("shortPercentOfFloat")
+
+    if isinstance(rev_g, (int, float)) and isinstance(earn_g, (int, float)):
+        if rev_g >= 0.15 and earn_g >= 0.20:
+            tags.append("🚀成長")
+    if isinstance(roe, (int, float)) and isinstance(gross_m, (int, float)):
+        if roe >= 0.15 and gross_m >= 0.30:
+            tags.append("💎質素")
+    fcf_yield = (fcf / mcap) if (isinstance(fcf, (int, float)) and isinstance(mcap, (int, float)) and mcap > 0) else None
+    if (isinstance(fwd_pe, (int, float)) and 0 < fwd_pe <= 15.0) or (fcf_yield is not None and fcf_yield >= 0.05):
+        tags.append("💰價值")
+    if isinstance(short_pct, (int, float)) and short_pct >= 0.10:
+        tags.append("🧨高空單")
+
+    earnings_ts = info.get("earningsTimestampStart") or info.get("earningsTimestamp")
+    if isinstance(earnings_ts, (int, float)) and earnings_ts > 0:
+        earnings_ts = int(earnings_ts)
+    else:
+        earnings_ts = None
+
+    return {
+        "earnings_ts": earnings_ts,
+        "tags": tags[:2],
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+    }
+
+
+def _apply_fundamental_snapshot(sig: dict, snap: dict | None) -> None:
+    """將快取或剛抓取的基本面快照寫入訊號 dict，並即時判斷財報是否臨近"""
+    if not snap:
+        sig["earnings_soon"] = False
+        sig["fund_tags"] = []
+        return
+
+    sig["fund_tags"] = list(snap.get("tags") or [])
+    ts = snap.get("earnings_ts")
+    earnings_soon = False
+    if isinstance(ts, (int, float)) and ts > 0:
+        now_ts = datetime.now(timezone.utc).timestamp()
+        delta_days = (ts - now_ts) / 86400.0
+        if -0.5 <= delta_days <= EARNINGS_WARN_CALENDAR_DAYS:
+            earnings_soon = True
+    sig["earnings_soon"] = earnings_soon
+
+
+def _is_fund_cache_fresh(snap: dict | None) -> bool:
+    if not snap or not snap.get("updated_at"):
+        return False
+    try:
+        dt = datetime.strptime(str(snap["updated_at"])[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - dt).days < FUNDAMENTAL_CACHE_TTL_DAYS
+    except ValueError:
+        return False
+
+
+def load_1d_fundamental_cache_readonly() -> dict[str, dict]:
+    """1H 模式唯讀複用 sent_state_1d.json 嘅基本面/財報快取，零額外 API 請求"""
+    if not STATE_1D_FILE.exists():
+        return {}
+    try:
+        data = json.loads(STATE_1D_FILE.read_text(encoding="utf-8"))
+        return data.get("fundamental_cache", {}) or {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def enrich_signals_with_fundamentals(
     signals: list[dict],
     industry_cache: dict[str, str],
+    fundamental_cache: dict[str, dict],
 ) -> None:
-    """只針對達標新訊號按需補查細分行業，優先讀本地快取，失敗靜默略過"""
+    """
+    按需補查細分行業與基本面/財報標籤（複用同一通 yf.Ticker.info）：
+    - 1D：寫入 7 日 TTL 快取
+    - 1H：唯讀複用 1D 嘅 fundamental_cache，唔為基本面額外發送請求
+    """
     if not signals:
         return
 
+    ro_fund_cache = load_1d_fundamental_cache_readonly() if SCAN_MODE == "1h" else {}
     api_lookups = 0
+
     for s in signals:
         ticker = s["ticker"]
         if ticker in EXTRA_TICKERS:
             s["industry"] = ""
+            _apply_fundamental_snapshot(s, None)
             continue
 
-        cached = industry_cache.get(ticker)
-        if cached:
-            s["industry"] = cached
+        cached_ind = industry_cache.get(ticker)
+        cached_fund = fundamental_cache.get(ticker) if SCAN_MODE == "1d" else ro_fund_cache.get(ticker)
+
+        need_ind = not cached_ind
+        need_fund = (SCAN_MODE == "1d") and (not _is_fund_cache_fresh(cached_fund))
+
+        if not need_ind and not need_fund:
+            s["industry"] = cached_ind or ""
+            _apply_fundamental_snapshot(s, cached_fund)
             continue
 
         if api_lookups >= MAX_INDUSTRY_LOOKUPS:
-            s["industry"] = ""
+            s["industry"] = cached_ind or ""
+            _apply_fundamental_snapshot(s, cached_fund)
             continue
 
         try:
             info = yf.Ticker(ticker).info or {}
             ind = (info.get("industry") or info.get("industryDisp") or "").strip()
-            s["industry"] = ind
             if ind:
                 industry_cache[ticker] = ind
+                s["industry"] = ind
+            else:
+                s["industry"] = cached_ind or ""
+
+            if SCAN_MODE == "1d":
+                snap = _extract_fundamental_snapshot(info)
+                fundamental_cache[ticker] = snap
+                _apply_fundamental_snapshot(s, snap)
+            else:
+                _apply_fundamental_snapshot(s, cached_fund)
             api_lookups += 1
         except Exception as e:
-            print(f"[{ticker}] 補查細分行業失敗（已略過）：{e}")
-            s["industry"] = ""
+            print(f"[{ticker}] 補查細分行業／基本面失敗（已略過）：{e}")
+            s["industry"] = cached_ind or ""
+            _apply_fundamental_snapshot(s, cached_fund)
             api_lookups += 1
 
         time.sleep(INDUSTRY_LOOKUP_SLEEP_SEC)
 
     if api_lookups:
-        print(f"{MODE_TAG} 細分行業按需補查完成：今次新查詢 {api_lookups} 隻（其餘命中快取或為 ETF）。")
+        print(f"{MODE_TAG} 細分行業與基本面按需補查完成：今次新查詢 {api_lookups} 隻（其餘命中快取或為 ETF）。")
 
 
 def load_state() -> dict:
     if not STATE_FILE.exists():
-        return {"signals": {}, "last_summary_date": "", "industry_cache": {}}
+        return {"signals": {}, "last_summary_date": "", "industry_cache": {}, "fundamental_cache": {}}
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         return {
             "signals": data.get("signals", {}),
             "last_summary_date": data.get("last_summary_date", ""),
             "industry_cache": data.get("industry_cache", {}),
+            "fundamental_cache": data.get("fundamental_cache", {}),
         }
     except (json.JSONDecodeError, OSError):
-        return {"signals": {}, "last_summary_date": "", "industry_cache": {}}
+        return {"signals": {}, "last_summary_date": "", "industry_cache": {}, "fundamental_cache": {}}
 
 
 def save_state(state: dict) -> None:
@@ -695,6 +886,16 @@ def load_existing_csv_keys(csv_path: Path) -> set[tuple[str, str, str]]:
     return keys
 
 
+def _classify_filter_status(res: dict, reasons: list[str]) -> str:
+    """細分被過濾原因：弱板塊對照 vs 防追高延伸對照 vs 其他"""
+    if res["signal"] == "BUY":
+        if len(reasons) == 1 and reasons[0].startswith("弱板塊("):
+            return "FILTERED_SECTOR_ONLY"
+        if any(r.startswith(("距20MA過遠", "距50MA過遠", "單期過熱", "升幅 ")) for r in reasons):
+            return "FILTERED_EXTENDED"
+    return "FILTERED_OTHER"
+
+
 def append_signals_to_csv(
     signals: list[dict],
     filtered_out: list[tuple[dict, list[str]]],
@@ -707,15 +908,14 @@ def append_signals_to_csv(
 
     if CSV_LOG_FILTERED_SIGNALS != "none":
         for res, reasons in filtered_out:
-            is_sector_only = (
-                res["signal"] == "BUY"
-                and len(reasons) == 1
-                and reasons[0].startswith("弱板塊(")
-            )
-            if CSV_LOG_FILTERED_SIGNALS == "sector_only" and not is_sector_only:
+            status = _classify_filter_status(res, reasons)
+            if CSV_LOG_FILTERED_SIGNALS == "sector_only" and status != "FILTERED_SECTOR_ONLY":
                 continue
-
-            status = "FILTERED_SECTOR_ONLY" if is_sector_only else "FILTERED_OTHER"
+            if CSV_LOG_FILTERED_SIGNALS == "sector_and_extended" and status not in (
+                "FILTERED_SECTOR_ONLY",
+                "FILTERED_EXTENDED",
+            ):
+                continue
             records_to_log.append((res, status, " / ".join(reasons)))
 
     if not records_to_log:
@@ -763,6 +963,15 @@ def append_signals_to_csv(
             "filter_reasons": reason_str,
             "sector_bull_pct": fmt_csv_num(sec_bull_pct, 1),
             "sector_rs": fmt_csv_num(sec_rs, 2),
+            "score": fmt_csv_num(s.get("score"), 1),
+            "setup_type": s.get("setup_type", ""),
+            "ext_20_atr": fmt_csv_num(s.get("ext_20_atr"), 2),
+            "ext_50_atr": fmt_csv_num(s.get("ext_50_atr"), 2),
+            "vcp_ratio": fmt_csv_num(s.get("vcp_ratio"), 2),
+            "rel_vol": fmt_csv_num(s.get("rel_vol"), 2),
+            "rs_accel": fmt_csv_num(s.get("rs_accel"), 2),
+            "earnings_soon": "1" if s.get("earnings_soon") else "0",
+            "fund_tags": " ".join(s.get("fund_tags") or []),
         })
         existing_keys.add(key)
 
@@ -786,6 +995,7 @@ def append_signals_to_csv(
 def calc_indicators(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     c = pd.to_numeric(df["Close"], errors="coerce")
+    prev_c = c.shift(1)
 
     # 5/8/13/21 複合 EMA -> EMA(2) 與 20 MA（與富途牛牛遞歸演算法對齊）
     var1 = c.ewm(span=5, adjust=False).mean()
@@ -796,26 +1006,61 @@ def calc_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
     df["AVG_EMA"] = var5.ewm(span=2, adjust=False).mean()
     df["BOUND"] = c.rolling(window=20).mean()
+    df["SMA50"] = c.rolling(window=50, min_periods=30).mean()
+    df["SMA50_SLOPE"] = df["SMA50"].pct_change(5) * 100
+    if INTERVAL == "1h":
+        df["SMA140"] = c.rolling(window=140, min_periods=70).mean()
+    else:
+        df["SMA140"] = np.nan
+
     df["PCT_CHG"] = c.pct_change() * 100
     df["RET_RS"] = c.pct_change(RS_LOOKBACK_BARS) * 100
+    df["RET_RS_LONG"] = c.pct_change(RS_LONG_LOOKBACK_BARS) * 100
 
-    # 距離 52W / 3M 高位百分比（與收市價取較大值消除前復權微誤差）
+    # High / Low 與 True Range / ATR / VCP 波動率收縮
     if "High" in df.columns:
         raw_high = pd.to_numeric(df["High"], errors="coerce")
         effective_high = pd.concat([raw_high, c], axis=1).max(axis=1)
     else:
         effective_high = c
 
+    if "Low" in df.columns:
+        raw_low = pd.to_numeric(df["Low"], errors="coerce")
+        effective_low = pd.concat([raw_low, c], axis=1).min(axis=1)
+    else:
+        effective_low = c
+
+    tr = pd.concat(
+        [
+            effective_high - effective_low,
+            (effective_high - prev_c).abs(),
+            (effective_low - prev_c).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    atr14 = tr.rolling(window=14, min_periods=7).mean()
+    atr10 = tr.rolling(window=10, min_periods=5).mean()
+    atr50 = tr.rolling(window=50, min_periods=20).mean()
+
+    df["ATR14"] = atr14
+    df["VCP_RATIO"] = np.where(atr50 > 0, atr10 / atr50, np.nan)
+    df["EXT_20_ATR"] = np.where(atr14 > 0, (c - df["BOUND"]) / atr14, np.nan)
+    df["EXT_50_ATR"] = np.where(atr14 > 0, (c - df["SMA50"]) / atr14, np.nan)
+    df["EXT_140_ATR"] = np.where(atr14 > 0, (c - df["SMA140"]) / atr14, np.nan)
+    df["BAR_ATR"] = np.where(atr14 > 0, (c - prev_c) / atr14, np.nan)
+
+    bar_range = effective_high - effective_low
+    df["CLOSE_POS"] = np.where(bar_range > 0, (c - effective_low) / bar_range, 0.5)
+
+    # 20 期年化實現波動率（1D 用於過濾併購鎖價股）
+    df["ANNUAL_VOL_20"] = c.pct_change().rolling(window=20, min_periods=15).std() * np.sqrt(252) * 100
+
+    # 距離 52W / 3M 高位百分比（與收市價取較大值消除前復權微誤差）
     rolling_high = effective_high.rolling(window=HIGH_LOOKBACK_BARS, min_periods=20).max()
     df["DIST_HIGH_PCT"] = np.where(rolling_high > 0, (c - rolling_high) / rolling_high * 100, np.nan)
 
-    # 當期成交量相對於 20 期均量倍數
-    if "Volume" in df.columns:
-        vol = pd.to_numeric(df["Volume"], errors="coerce")
-        vol_ma20 = vol.rolling(window=20).mean()
-        df["VOL_RATIO"] = np.where(vol_ma20 > 0, vol / vol_ma20, np.nan)
-    else:
-        df["VOL_RATIO"] = np.nan
+    # 穩健相對量比（1D：20日均中位數；1H：同鐘點中位數）
+    df["VOL_RATIO"] = calc_vol_ratio_series(df, INTERVAL)
 
     # 多空方向與連續持續期數
     raw_trend = np.where(
@@ -829,12 +1074,120 @@ def calc_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def classify_and_score_signal(res: dict) -> tuple[str, float]:
+    """
+    針對 BUY 訊號進行低位型態分類與「防追高甜區」綜合評分（0–100）：
+    - 型態分類：🌱 築底啟動（剛站回或貼近 50MA） vs 🔄 回調再啟（50MA 向上＋回調低點再金叉）
+    - 評分數學上獎勵貼近 50MA 起步、波動率收縮（VCP）、高位甜區、RS 早期加速與溫和放量，懲罰追高延伸
+    """
+    ext50 = res.get("ext_50_atr")
+    sma50_slope = res.get("sma50_slope")
+    vcp = res.get("vcp_ratio")
+    dist_hi = res.get("dist_high_pct")
+    rs_short = res.get("rs_20d")
+    rs_accel = res.get("rs_accel")
+    rel_vol = res.get("rel_vol") if res.get("rel_vol") is not None else res.get("vol_ratio")
+    ext140 = res.get("ext_140_atr")
+
+    # 1. 低位型態分類（同時捕捉築底啟動與回調再啟）
+    if ext50 is not None:
+        if -1.0 <= ext50 <= 1.5 and (sma50_slope is None or sma50_slope < 0.30 or ext50 <= 0.35):
+            setup_type = "🌱築底啟動"
+        elif ext50 > 0.0 and ext50 <= 3.0 and (sma50_slope is None or sma50_slope >= -0.05):
+            setup_type = "🔄回調再啟"
+        elif ext50 < -1.0:
+            setup_type = "🌱低位反轉"
+        else:
+            setup_type = "⚡低位金叉"
+    else:
+        setup_type = "⚡低位金叉"
+
+    # 2. 防追高綜合評分（滿分 100）
+    score = 0.0
+
+    # (A) 貼近 50MA 起漲度（25 分）：0.0 ~ 1.2 ATR 滿分，愈遠離愈扣分
+    if ext50 is None:
+        score += 12.5
+    elif 0.0 <= ext50 <= 1.2:
+        score += 25.0
+    elif -1.0 <= ext50 < 0.0:
+        score += 20.0 + 5.0 * (ext50 + 1.0)
+    elif 1.2 < ext50 <= 3.0:
+        score += 25.0 - 17.0 * ((ext50 - 1.2) / 1.8)
+    elif ext50 < -1.0:
+        score += max(4.0, 20.0 + 5.0 * (ext50 + 1.0))
+    else:
+        score += 0.0
+
+    # (B) 波動率收縮 VCP（20 分）：ATR10/ATR50 <= 0.80 滿分
+    if vcp is None:
+        score += 10.0
+    elif vcp <= 0.80:
+        score += 20.0
+    elif vcp <= 1.25:
+        score += 20.0 - 16.0 * ((vcp - 0.80) / 0.45)
+    else:
+        score += 2.0
+
+    # (C) 高位甜區（20 分）：避開深跌死貓跳，亦不無腦追創新高
+    if dist_hi is None:
+        score += 10.0
+    elif HIGH_SWEET_LOW <= dist_hi <= HIGH_SWEET_HIGH:
+        score += 20.0
+    elif dist_hi > HIGH_SWEET_HIGH:
+        score += 16.0
+    else:
+        floor_pct = HIGH_SWEET_LOW - 25.0
+        if dist_hi <= floor_pct:
+            score += 0.0
+        else:
+            score += 20.0 * ((dist_hi - floor_pct) / (HIGH_SWEET_LOW - floor_pct))
+
+    # (D) RS 早期轉強（20 分）：當期 RS 表現（12 分）＋ 早期加速 rs_accel > 0（8 分）
+    if rs_short is None:
+        score += 8.0
+    elif rs_short >= 8.0:
+        score += 12.0
+    elif rs_short >= 0.0:
+        score += 4.0 + 8.0 * (rs_short / 8.0)
+    else:
+        score += max(0.0, 4.0 + 4.0 * (rs_short / 8.0))
+
+    if rs_accel is None:
+        score += 4.0
+    elif rs_accel >= 3.0:
+        score += 8.0
+    elif rs_accel > 0.0:
+        score += 4.0 + 4.0 * (rs_accel / 3.0)
+    else:
+        score += max(0.0, 4.0 + 4.0 * (rs_accel / 5.0))
+
+    # (E) 大盤標準化量比 rel_vol（15 分）：1.2x ~ 2.5x 溫和放量滿分，天量派發微扣分
+    if rel_vol is None:
+        score += 7.5
+    elif 1.2 <= rel_vol <= 2.5:
+        score += 15.0
+    elif 0.8 <= rel_vol < 1.2:
+        score += 7.0 + 8.0 * ((rel_vol - 0.8) / 0.4)
+    elif 2.5 < rel_vol <= 4.0:
+        score += 15.0 - 7.0 * ((rel_vol - 2.5) / 1.5)
+    elif rel_vol > 4.0:
+        score += 6.0
+    else:
+        score += 3.0
+
+    # 1H 跨週期防追高保護：若日線級別（SMA140）已嚴重延伸，扣分防高位接貨
+    if INTERVAL == "1h" and ext140 is not None and ext140 > 3.5:
+        score = max(0.0, score - 15.0)
+
+    return setup_type, round(min(100.0, max(0.0, score)), 1)
+
+
 def analyze_dataframe(
     ticker: str,
     sector: str,
     df: pd.DataFrame,
-    bench_ret_map: dict[str, float],
-    bench_latest_ret: float | None,
+    bench_ctx: dict,
 ) -> tuple[dict | None, str | None]:
     df = calc_indicators(df)
     curr_idx = get_closed_bar_index(df)
@@ -846,17 +1199,30 @@ def analyze_dataframe(
     bar_time = curr.name.strftime("%Y-%m-%d %H:%M") if INTERVAL != "1d" else curr.name.strftime("%Y-%m-%d")
 
     stock_ret = float(curr["RET_RS"]) if pd.notna(curr["RET_RS"]) else None
-    bench_ret = bench_ret_map.get(bar_time, bench_latest_ret)
-    rs_val = (
-        stock_ret - bench_ret
-        if (stock_ret is not None and bench_ret is not None)
+    bench_ret = bench_ctx["ret_map"].get(bar_time, bench_ctx["latest_ret"])
+    rs_val = (stock_ret - bench_ret) if (stock_ret is not None and bench_ret is not None) else None
+
+    stock_ret_long = float(curr["RET_RS_LONG"]) if pd.notna(curr["RET_RS_LONG"]) else None
+    bench_ret_long = bench_ctx["ret_long_map"].get(bar_time, bench_ctx["latest_ret_long"])
+    rs_long = (
+        stock_ret_long - bench_ret_long
+        if (stock_ret_long is not None and bench_ret_long is not None)
         else None
+    )
+    rs_accel = (rs_val - rs_long / 3.0) if (rs_val is not None and rs_long is not None) else None
+
+    vol_ratio = float(curr["VOL_RATIO"]) if pd.notna(curr["VOL_RATIO"]) else None
+    bench_vr = bench_ctx["vol_ratio_map"].get(bar_time, bench_ctx["latest_vol_ratio"])
+    rel_vol = (
+        vol_ratio / bench_vr
+        if (vol_ratio is not None and bench_vr is not None and bench_vr > 0)
+        else vol_ratio
     )
 
     buy_sig = (prev["AVG_EMA"] <= prev["BOUND"]) and (curr["AVG_EMA"] > curr["BOUND"])
     sell_sig = (prev["AVG_EMA"] >= prev["BOUND"]) and (curr["AVG_EMA"] < curr["BOUND"])
 
-    return {
+    res = {
         "ticker": ticker,
         "sector": sector,
         "industry": "",
@@ -870,10 +1236,29 @@ def analyze_dataframe(
         "dist_high_pct": float(curr["DIST_HIGH_PCT"]) if pd.notna(curr["DIST_HIGH_PCT"]) else None,
         "avg_ema": float(curr["AVG_EMA"]),
         "bound": float(curr["BOUND"]),
-        "vol_ratio": float(curr["VOL_RATIO"]) if pd.notna(curr["VOL_RATIO"]) else None,
+        "vol_ratio": vol_ratio,
+        "rel_vol": rel_vol,
         "ret_20d": stock_ret,
         "rs_20d": rs_val,
-    }, None
+        "rs_accel": rs_accel,
+        "ext_20_atr": float(curr["EXT_20_ATR"]) if pd.notna(curr["EXT_20_ATR"]) else None,
+        "ext_50_atr": float(curr["EXT_50_ATR"]) if pd.notna(curr["EXT_50_ATR"]) else None,
+        "ext_140_atr": float(curr["EXT_140_ATR"]) if pd.notna(curr["EXT_140_ATR"]) else None,
+        "bar_atr": float(curr["BAR_ATR"]) if pd.notna(curr["BAR_ATR"]) else None,
+        "vcp_ratio": float(curr["VCP_RATIO"]) if pd.notna(curr["VCP_RATIO"]) else None,
+        "sma50_slope": float(curr["SMA50_SLOPE"]) if pd.notna(curr["SMA50_SLOPE"]) else None,
+        "close_pos": float(curr["CLOSE_POS"]) if pd.notna(curr["CLOSE_POS"]) else None,
+        "annual_vol_20": float(curr["ANNUAL_VOL_20"]) if pd.notna(curr["ANNUAL_VOL_20"]) else None,
+        "setup_type": "",
+        "score": None,
+        "earnings_soon": False,
+        "fund_tags": [],
+    }
+    if res["signal"] == "BUY":
+        setup_type, score = classify_and_score_signal(res)
+        res["setup_type"] = setup_type
+        res["score"] = score
+    return res, None
 
 
 def compute_sector_metrics(results: list[dict]) -> dict[str, dict]:
@@ -915,15 +1300,48 @@ def check_signal_filters(
     unit = "日" if INTERVAL == "1d" else "支"
 
     if sig == "BUY":
+        # 1. 防跌市 SMA20 扣抵假金叉
+        if BUY_REQUIRE_ABOVE_BOUND and res["close"] < res["bound"]:
+            reasons.append("收盤未站上20MA")
+
+        if BUY_MIN_PCT_CHG is not None:
+            if res["pct_chg"] is None or res["pct_chg"] < BUY_MIN_PCT_CHG:
+                chg_txt = "N/A" if res["pct_chg"] is None else f"{res['pct_chg']:+.1f}%"
+                reasons.append(f"跌市金叉 {chg_txt}")
+
+        # 2. 防追高硬護欄（短線 20MA、中線 50MA 及單期 ATR 延伸上限）
+        if BUY_MAX_EXT_20_ATR is not None and res.get("ext_20_atr") is not None:
+            if res["ext_20_atr"] > BUY_MAX_EXT_20_ATR:
+                reasons.append(f"距20MA過遠({res['ext_20_atr']:.1f}ATR)")
+
+        if BUY_MAX_EXT_50_ATR is not None and res.get("ext_50_atr") is not None:
+            if res["ext_50_atr"] > BUY_MAX_EXT_50_ATR:
+                reasons.append(f"距50MA過遠({res['ext_50_atr']:.1f}ATR)")
+
+        if BUY_MAX_BAR_ATR is not None and res.get("bar_atr") is not None:
+            if res["bar_atr"] > BUY_MAX_BAR_ATR:
+                reasons.append(f"單期過熱({res['bar_atr']:.1f}ATR)")
+
         if BUY_MAX_PCT_CHG is not None:
             if res["pct_chg"] is None or res["pct_chg"] > BUY_MAX_PCT_CHG:
                 chg_txt = "N/A" if res["pct_chg"] is None else f"{res['pct_chg']:+.1f}%"
                 reasons.append(f"升幅 {chg_txt}")
 
-        if BUY_MIN_PCT_CHG is not None:
-            if res["pct_chg"] is None or res["pct_chg"] < BUY_MIN_PCT_CHG:
-                chg_txt = "N/A" if res["pct_chg"] is None else f"{res['pct_chg']:+.1f}%"
-                reasons.append(f"升幅不足 {chg_txt}")
+        # 3. 濾走併購鎖價股（極低波動）
+        if BUY_MIN_ANNUAL_VOL is not None and res.get("annual_vol_20") is not None:
+            if res["annual_vol_20"] < BUY_MIN_ANNUAL_VOL:
+                reasons.append(f"極低波動({res['annual_vol_20']:.1f}%)")
+
+        # 4. 1H 盤中狙擊專屬門檻（陽線收高、同鐘點放量、防拉鋸）
+        if BUY_MIN_CLOSE_POS is not None and res.get("close_pos") is not None:
+            if res["close_pos"] < BUY_MIN_CLOSE_POS:
+                reasons.append(f"收線偏弱({res['close_pos']:.2f})")
+
+        if BUY_MIN_REL_VOL is not None and BUY_MIN_REL_VOL > 0:
+            eff_vol = res.get("rel_vol") if res.get("rel_vol") is not None else res.get("vol_ratio")
+            if eff_vol is None or eff_vol < BUY_MIN_REL_VOL:
+                vol_txt = "N/A" if eff_vol is None else f"{eff_vol:.2f}x"
+                reasons.append(f"相對量比 {vol_txt}")
 
         if BUY_MIN_DIST_HIGH_PCT is not None:
             if res["dist_high_pct"] is None or res["dist_high_pct"] < BUY_MIN_DIST_HIGH_PCT:
@@ -944,6 +1362,7 @@ def check_signal_filters(
                 rs_txt = "N/A" if res["rs_20d"] is None else f"{res['rs_20d']:+.1f}%"
                 reasons.append(f"RS {rs_txt}")
 
+        # 5. 強勢板塊過濾（維持 "or"，ETF 自動豁免）
         if BUY_REQUIRE_STRONG_SECTOR and sector_metrics is not None:
             if res["ticker"] not in EXTRA_TICKERS:
                 sec_info = sector_metrics.get(res["sector"])
@@ -974,23 +1393,31 @@ def check_signal_filters(
 def format_active_filter_text() -> str:
     unit = "日" if INTERVAL == "1d" else "支"
     buy_rules = []
-    if BUY_MAX_PCT_CHG is not None:
-        buy_rules.append(f"升幅 ≤ {BUY_MAX_PCT_CHG:g}%")
+    if BUY_REQUIRE_ABOVE_BOUND:
+        buy_rules.append("站上20MA")
     if BUY_MIN_PCT_CHG is not None:
         buy_rules.append(f"升幅 ≥ {BUY_MIN_PCT_CHG:g}%")
-    if BUY_MIN_DIST_HIGH_PCT is not None:
-        buy_rules.append(f"距{HIGH_LABEL} ≥ {BUY_MIN_DIST_HIGH_PCT:g}%")
-    if BUY_MIN_VOL_RATIO is not None and BUY_MIN_VOL_RATIO > 0:
-        buy_rules.append(f"量比 ≥ {BUY_MIN_VOL_RATIO:g}x")
+    if BUY_MAX_EXT_20_ATR is not None:
+        buy_rules.append(f"距20MA ≤ {BUY_MAX_EXT_20_ATR:g}ATR")
+    if BUY_MAX_EXT_50_ATR is not None:
+        buy_rules.append(f"距50MA ≤ {BUY_MAX_EXT_50_ATR:g}ATR")
+    if BUY_MAX_BAR_ATR is not None:
+        buy_rules.append(f"單期 ≤ {BUY_MAX_BAR_ATR:g}ATR")
+    if BUY_MAX_PCT_CHG is not None:
+        buy_rules.append(f"升幅 ≤ {BUY_MAX_PCT_CHG:g}%")
+    if BUY_MIN_REL_VOL is not None and BUY_MIN_REL_VOL > 0:
+        buy_rules.append(f"相對量比 ≥ {BUY_MIN_REL_VOL:g}x")
+    if BUY_MIN_CLOSE_POS is not None:
+        buy_rules.append(f"收高 ≥ {BUY_MIN_CLOSE_POS:g}")
     if BUY_MIN_PREV_STREAK is not None and BUY_MIN_PREV_STREAK > 0:
         buy_rules.append(f"前段空頭 ≥ {BUY_MIN_PREV_STREAK}{unit}")
-    if BUY_MIN_RS_20D is not None:
-        buy_rules.append(f"RS ≥ {BUY_MIN_RS_20D:+g}%")
     if BUY_REQUIRE_STRONG_SECTOR:
         join_word = "且" if BUY_SECTOR_LOGIC == "and" else "或"
         buy_rules.append(
             f"板塊多頭 > {BUY_SECTOR_MIN_BULL_PCT:g}% {join_word} RS > {BUY_SECTOR_MIN_RS:+g}%"
         )
+    if MAX_BUY_SIGNALS_PER_RUN is not None:
+        buy_rules.append(f"每輪限推 Top {MAX_BUY_SIGNALS_PER_RUN}")
 
     parts = []
     if buy_rules:
@@ -1001,19 +1428,27 @@ def format_active_filter_text() -> str:
 
 
 def sort_signals_inplace(items: list[dict], is_buy: bool) -> None:
-    if SORT_SIGNALS_BY == "rs":
+    if SORT_SIGNALS_BY == "score" and is_buy:
+        items.sort(
+            key=lambda x: (
+                x.get("score") if x.get("score") is not None else -1.0,
+                x.get("rel_vol") or x.get("vol_ratio") or 0.0,
+            ),
+            reverse=True,
+        )
+    elif SORT_SIGNALS_BY == "rs":
         if is_buy:
             items.sort(
-                key=lambda x: (x["rs_20d"] if x["rs_20d"] is not None else -9999.0, x["vol_ratio"] or 0.0),
+                key=lambda x: (x["rs_20d"] if x["rs_20d"] is not None else -9999.0, x.get("rel_vol") or 0.0),
                 reverse=True,
             )
         else:
             items.sort(
-                key=lambda x: (x["rs_20d"] if x["rs_20d"] is not None else 9999.0, -(x["vol_ratio"] or 0.0)),
+                key=lambda x: (x["rs_20d"] if x["rs_20d"] is not None else 9999.0, -(x.get("rel_vol") or 0.0)),
             )
     else:
         items.sort(
-            key=lambda x: (x["vol_ratio"] or 0.0, x["rs_20d"] if x["rs_20d"] is not None else -9999.0),
+            key=lambda x: (x.get("rel_vol") or x.get("vol_ratio") or 0.0, x["rs_20d"] if x["rs_20d"] is not None else -9999.0),
             reverse=True,
         )
 
@@ -1086,30 +1521,46 @@ def format_rs_tag(rs_20d: float | None) -> str:
 def format_stock_card(s: dict, is_buy: bool, include_sector: bool = False) -> str:
     """
     手機 3 行微卡片（每行控制在 34 字元內防折行）：
-    Line 1: [代號超連結]  股價  升跌幅
-    Line 2: 細字副標題（細分行業 · 終結 N 期前段趨勢）
-    Line 3: 高位回撤 · 20期量比 · RS
+    Line 1: [代號超連結]  股價  升跌幅  (評分/財報警示)
+    Line 2: 細字副標題（型態 · 細分行業 · 基本面標籤 · 終結 N 期前段趨勢）
+    Line 3: 高位回撤 · 標準化量比 · RS
     """
     unit = "日" if INTERVAL == "1d" else "支"
     prev_label = "空頭" if is_buy else "多頭"
 
-    line1 = f"{format_ticker_link(s['ticker'])} {format_price_chg(s['close'], s['pct_chg'])}"
+    badges = []
+    if is_buy and s.get("score") is not None:
+        badges.append(f"`{s['score']:.0f}分`")
+    if s.get("earnings_soon"):
+        badges.append("⚠️財報")
+    badge_str = f" {' '.join(badges)}" if badges else ""
+    line1 = f"{format_ticker_link(s['ticker'])} {format_price_chg(s['close'], s['pct_chg'])}{badge_str}"
 
     meta_parts = []
+    if is_buy and s.get("setup_type"):
+        meta_parts.append(s["setup_type"])
     if include_sector:
         sec_label = "ETF" if s["ticker"] in EXTRA_TICKERS else s["sector"]
         meta_parts.append(sec_label)
 
     sub_label = EXTRA_TICKERS[s["ticker"]] if s["ticker"] in EXTRA_TICKERS else s.get("industry", "")
     if sub_label:
-        meta_parts.append(truncate_text(sub_label))
+        meta_parts.append(truncate_text(sub_label, 18))
 
-    meta_parts.append(f"終結 {s['prev_streak']} {unit}{prev_label}")
+    fund_tags = s.get("fund_tags") or []
+    if fund_tags:
+        meta_parts.append(" ".join(fund_tags[:2]))
+
+    if is_buy and s.get("ext_50_atr") is not None:
+        meta_parts.append(f"50MA {s['ext_50_atr']:+.1f}ATR")
+    else:
+        meta_parts.append(f"終結 {s['prev_streak']} {unit}{prev_label}")
     line2 = f"-# {' · '.join(meta_parts)}"
 
+    eff_vol = s.get("rel_vol") if s.get("rel_vol") is not None else s.get("vol_ratio")
     line3 = (
         f"{format_high_tag(s['dist_high_pct'])} · "
-        f"{format_vol_tag(s['vol_ratio'])} · "
+        f"{format_vol_tag(eff_vol)} · "
         f"{format_rs_tag(s['rs_20d'])}"
     )
     return f"{line1}\n{line2}\n{line3}"
@@ -1186,18 +1637,45 @@ def build_sector_breadth_block(results: list[dict], new_signals: list[dict]) -> 
     return "\n".join(lines)
 
 
+def build_top_picks_embed(buys: list[dict], latest_bar: str) -> dict | None:
+    """於金叉清單頂部生成「防追高 Top 精選」卡片，優先聚焦低位啟動高分股"""
+    if not buys:
+        return None
+    ranked = list(buys)
+    sort_signals_inplace(ranked, is_buy=True)
+    picks = ranked[:TOP_PICKS_COUNT]
+    cards = [format_stock_card(s, is_buy=True, include_sector=True) for s in picks]
+
+    title = (
+        f"{MODE_TAG} 🎯 盤中狙擊 Top {len(picks)}｜{latest_bar}"
+        if SCAN_MODE == "1h"
+        else f"{MODE_TAG} 🏆 今日 Top {len(picks)} 低位啟動精選（共 {len(buys)} 隻金叉）"
+    )
+    return {
+        "title": title,
+        "description": "\n\n".join(cards)[:4000],
+        "color": 0xF1C40F,
+        "footer": {
+            "text": f"🌱築底啟動 / 🔄回調再啟 ｜ 防追高評分（距50MA·VCP·甜區·RS加速·標準化量比）｜ {INTERVAL}"
+        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def build_signal_list_embeds(signals: list[dict], is_buy: bool) -> list[dict]:
     if not signals:
         return []
 
-    sort_hint = (
-        ("RS 強至弱" if is_buy else "RS 弱至強")
-        if SORT_SIGNALS_BY == "rs"
-        else "量比高至低"
-    )
+    if SORT_SIGNALS_BY == "score" and is_buy:
+        sort_hint = "防追高評分高至低"
+    elif SORT_SIGNALS_BY == "rs":
+        sort_hint = "RS 強至弱" if is_buy else "RS 弱至強"
+    else:
+        sort_hint = "相對量比高至低"
+
     legend = (
         f"🏔️ 距{HIGH_LABEL} {abs(NEAR_HIGH_PCT):.0f}% 內 · "
-        f"🔥 ≥ {HIGH_VOL_THRESHOLD:.1f}x 量 · "
+        f"🔥 ≥ {HIGH_VOL_THRESHOLD:.1f}x 相對量 · "
         f"💪 RS ≥ +{STRONG_RS_THRESHOLD:g}%"
     )
 
@@ -1214,7 +1692,7 @@ def build_signal_list_embeds(signals: list[dict], is_buy: bool) -> list[dict]:
 
         sorted_groups = sorted(
             grouped.items(),
-            key=lambda kv: (len(kv[1]), max((x["vol_ratio"] or 0.0) for x in kv[1])),
+            key=lambda kv: (len(kv[1]), max((x.get("score") or 0.0) for x in kv[1])),
             reverse=True,
         )
 
@@ -1276,17 +1754,27 @@ def build_signal_list_embeds(signals: list[dict], is_buy: bool) -> list[dict]:
     return embeds
 
 
+def classify_market_regime(bull_pct: float, bench_above_sma50: bool | None) -> str:
+    if bull_pct >= 55.0 and bench_above_sma50 is not False:
+        return "🟢 Risk-On（偏多）"
+    if bull_pct < 35.0 or (bull_pct < 45.0 and bench_above_sma50 is False):
+        return "🔴 Risk-Off（防禦）"
+    return "🟡 Neutral（震盪）"
+
+
 def send_discord_report(
     results: list[dict],
     new_signals: list[dict],
     filtered_out: list[tuple[dict, list[str]]],
     latest_bar: str,
-    bench_latest_ret: float | None,
+    bench_ctx: dict,
     include_summary: bool,
 ) -> bool:
     bull_cnt = sum(1 for r in results if r["is_bull"])
     bear_cnt = len(results) - bull_cnt
     bull_pct = bull_cnt / len(results) * 100
+    bench_latest_ret = bench_ctx.get("latest_ret")
+    regime_label = classify_market_regime(bull_pct, bench_ctx.get("above_sma50"))
 
     buys = [s for s in new_signals if s["signal"] == "BUY"]
     sells = [s for s in new_signals if s["signal"] == "SELL"]
@@ -1312,9 +1800,9 @@ def send_discord_report(
         )
         signal_filter_desc = format_active_filter_text()
         bench_line = (
-            f"-# 基準：{RS_BENCHMARK} 近 {RS_PERIOD_LABEL}報酬 {bench_latest_ret:+.2f}%\n"
+            f"-# 環境：{regime_label} ｜ {RS_BENCHMARK} 近 {RS_PERIOD_LABEL}報酬 {bench_latest_ret:+.2f}%\n"
             if bench_latest_ret is not None
-            else ""
+            else f"-# 環境：{regime_label}\n"
         )
 
         buy_note = f"（濾走 {len(filtered_buys)}）" if filtered_buys else ""
@@ -1343,7 +1831,13 @@ def send_discord_report(
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
 
-    embeds.extend(build_signal_list_embeds(buys, is_buy=True))
+    top_embed = build_top_picks_embed(buys, latest_bar)
+    if top_embed:
+        embeds.append(top_embed)
+
+    # 1H 狙擊模式只推 Top 5 精選卡片（不再重複展開板塊列表）；1D 模式於精選下方保留完整板塊列表
+    if SCAN_MODE != "1h":
+        embeds.extend(build_signal_list_embeds(buys, is_buy=True))
     embeds.extend(build_signal_list_embeds(sells, is_buy=False))
 
     if not embeds:
@@ -1368,8 +1862,8 @@ def main() -> None:
     data_map, ticker_errors = fetch_batch_with_fallback(tickers, period=PERIOD, interval=INTERVAL)
     all_errors = [*screen_errors, *ticker_errors]
 
-    # 計算 SPY 報酬基準（零額外請求）
-    bench_ret_map, bench_latest_ret = build_benchmark_returns(data_map, period=PERIOD, interval=INTERVAL)
+    # 計算 SPY 短/長週期報酬、大盤量比與 SMA50 環境（零額外請求）
+    bench_ctx = build_benchmark_context(data_map, period=PERIOD, interval=INTERVAL)
 
     # 第一階段：先掃晒全場個股，儲齊 11 大板塊數據
     results = []
@@ -1379,7 +1873,7 @@ def main() -> None:
             continue
 
         sector = sector_map.get(ticker, "其他")
-        res, err = analyze_dataframe(ticker, sector, df, bench_ret_map, bench_latest_ret)
+        res, err = analyze_dataframe(ticker, sector, df, bench_ctx)
         if err:
             all_errors.append(err)
             continue
@@ -1392,8 +1886,9 @@ def main() -> None:
     # 計算 11 大板塊多頭佔比與中位數 RS
     sector_metrics = compute_sector_metrics(results)
 
-    # 第二階段：套用防重複同所有過濾開關（包含強勢板塊條件）
-    new_signals = []
+    # 第二階段：套用防重複、防假金叉、防追高與強勢板塊過濾
+    passed_buys = []
+    passed_sells = []
     filtered_out: list[tuple[dict, list[str]]] = []
 
     for res in results:
@@ -1411,9 +1906,22 @@ def main() -> None:
             print(f"[{ticker}] {res['signal']} 已被過濾：{'、'.join(reasons)}")
             continue
 
-        new_signals.append(res)
+        if res["signal"] == "BUY":
+            passed_buys.append(res)
+        else:
+            passed_sells.append(res)
 
-    enrich_signals_with_industry(new_signals, state["industry_cache"])
+    # 1H 狙擊模式：按防追高評分嚴格截取 Top N，避免盤中雜訊過載
+    sort_signals_inplace(passed_buys, is_buy=True)
+    if MAX_BUY_SIGNALS_PER_RUN is not None and len(passed_buys) > MAX_BUY_SIGNALS_PER_RUN:
+        overflow_buys = passed_buys[MAX_BUY_SIGNALS_PER_RUN:]
+        passed_buys = passed_buys[:MAX_BUY_SIGNALS_PER_RUN]
+        for ov in overflow_buys:
+            filtered_out.append((ov, [f"超出Top{MAX_BUY_SIGNALS_PER_RUN}({ov.get('score', 0):.0f}分)"]))
+
+    new_signals = passed_buys + passed_sells
+
+    enrich_signals_with_fundamentals(new_signals, state["industry_cache"], state["fundamental_cache"])
 
     latest_bar = max(r["bar_time"] for r in results)
     latest_date = latest_bar[:10]
@@ -1425,7 +1933,7 @@ def main() -> None:
             new_signals,
             filtered_out,
             latest_bar,
-            bench_latest_ret,
+            bench_ctx,
             include_summary=need_summary,
         )
         if sent_ok:
@@ -1442,7 +1950,7 @@ def main() -> None:
         logged_cnt = append_signals_to_csv(
             new_signals,
             filtered_out,
-            bench_latest_ret,
+            bench_ctx.get("latest_ret"),
             sector_metrics,
             state["industry_cache"],
         )

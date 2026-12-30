@@ -22,7 +22,7 @@ function getZonedParts(date, timeZone) {
 /**
  * 根據當前紐約時間與 UTC 時間判斷今輪 Cron 應觸發的 GitHub Actions Workflow。
  * 配合單一 Cron（0,30,35 2,13-21 * * mon-sat）運作，非目標時段回傳空陣列略過：
- * - 1H 掃描：美東週一至五 09:30–16:30（冬／夏令自動切換）
+ * - 1H 掃描：美東週一至五 10:30–15:30（冬／夏令自動切換；移除開市 09:30 重複與 16:30 與 1D 重疊時段）
  * - 1D 掃描：美東週一至五 16:35（冬／夏令自動切換）
  * - 週末回測：UTC 週六 02:00（港澳時間週六 10:00 AM）
  */
@@ -33,10 +33,10 @@ export function resolveScheduledTargets(env, now = new Date()) {
   const isNyWeekday = ny.weekday !== "Sat" && ny.weekday !== "Sun";
 
   if (isNyWeekday) {
-    // 1H 掃描：美東 09:30–16:30（保留 25~34 分容錯窗口）
-    if (ny.hour >= 9 && ny.hour <= 16 && ny.minute >= 25 && ny.minute <= 34) {
+    // 1H 盤中狙擊掃描：美東 10:30–15:30（保留 25~34 分容錯窗口，確保掃描剛收完的真實盤中 1H K 線）
+    if (ny.hour >= 10 && ny.hour <= 15 && ny.minute >= 25 && ny.minute <= 34) {
       targets.push({
-        label: `1H 盤中掃描 (NY ${String(ny.hour).padStart(2, "0")}:30)`,
+        label: `1H 盤中狙擊掃描 (NY ${String(ny.hour).padStart(2, "0")}:30)`,
         workflow: env?.WORKFLOW_1H || "ema_alert_1h.yml",
         inputs: { force_send: "false" },
       });
