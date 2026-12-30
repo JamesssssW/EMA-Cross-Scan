@@ -1212,12 +1212,7 @@ def analyze_dataframe(
     rs_accel = (rs_val - rs_long / 3.0) if (rs_val is not None and rs_long is not None) else None
 
     vol_ratio = float(curr["VOL_RATIO"]) if pd.notna(curr["VOL_RATIO"]) else None
-    bench_vr = bench_ctx["vol_ratio_map"].get(bar_time, bench_ctx["latest_vol_ratio"])
-    rel_vol = (
-        vol_ratio / bench_vr
-        if (vol_ratio is not None and bench_vr is not None and bench_vr > 0)
-        else vol_ratio
-    )
+    rel_vol = vol_ratio  # 待全場掃描完成後，改用全市場橫截面中位數量比正規化（避免單一 ETF 數據毛刺扭曲）
 
     buy_sig = (prev["AVG_EMA"] <= prev["BOUND"]) and (curr["AVG_EMA"] > curr["BOUND"])
     sell_sig = (prev["AVG_EMA"] >= prev["BOUND"]) and (curr["AVG_EMA"] < curr["BOUND"])
@@ -1882,6 +1877,21 @@ def main() -> None:
 
     if not results:
         raise RuntimeError("所有美股均無法獲取數據：\n" + "\n".join(all_errors[:10]))
+
+    # 用全市場橫截面中位數 vol_ratio 正規化相對量比（免疫 SPY 單日異常爆量或 Yahoo 數據毛刺）
+    mkt_vrs = [
+        float(r["vol_ratio"])
+        for r in results
+        if r.get("vol_ratio") is not None and r["vol_ratio"] > 0 and r["ticker"] not in EXTRA_TICKERS
+    ]
+    if len(mkt_vrs) >= 20:
+        mkt_med_vr = float(np.clip(np.median(mkt_vrs), 0.4, 2.5))
+        print(f"{MODE_TAG} 全市場中位數原始量比：{float(np.median(mkt_vrs)):.2f}x（正規化基準 {mkt_med_vr:.2f}x）")
+        for r in results:
+            if r.get("vol_ratio") is not None and r["vol_ratio"] > 0:
+                r["rel_vol"] = r["vol_ratio"] / mkt_med_vr
+            if r["signal"] == "BUY":
+                r["setup_type"], r["score"] = classify_and_score_signal(r)
 
     # 計算 11 大板塊多頭佔比與中位數 RS
     sector_metrics = compute_sector_metrics(results)
