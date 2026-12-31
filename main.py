@@ -36,6 +36,7 @@ if SCAN_MODE == "1h":
     BUY_MAX_PCT_CHG: float | None = 4.0   # 單小時升幅安全上限 4%
     MAX_TICKERS = 500                 # 1H 狙擊模式縮至 Top 500 最活躍股，提速減低延遲
     MAX_BUY_SIGNALS_PER_RUN: int | None = 5   # 1H 每小時嚴格只推 Top 5 最高分盤中轉向
+    MAX_1H_SELL_DETAIL = 5                    # 1H 死叉單行卡最多展開 5 隻（核心 ETF 優先），其餘折疊成一行
     TOP_PICKS_COUNT = 5
     HIGH_SWEET_LOW, HIGH_SWEET_HIGH = -15.0, -2.0   # 3M 高位甜區
     BUY_MIN_PREV_STREAK: int | None = 6             # 1H 需終結至少 6 支空頭（約 1 個交易日），防盤中拉鋸
@@ -1653,6 +1654,73 @@ def build_sector_breadth_block(results: list[dict], new_signals: list[dict]) -> 
     return "\n".join(lines)
 
 
+def format_compact_buy_card_1h(s: dict) -> str:
+    """1H 專屬 2 行緊湊金叉卡（一屏睇晒 Top 5，無需捲動）"""
+    badges = []
+    if s.get("score") is not None:
+        badges.append(f"`{s['score']:.0f}分`")
+    if s.get("setup_type"):
+        badges.append(s["setup_type"])
+    if s.get("earnings_soon"):
+        badges.append("⚠️財報")
+    badge_str = f" {' '.join(badges)}" if badges else ""
+    line1 = f"{format_ticker_link(s['ticker'])} {format_price_chg(s['close'], s['pct_chg'])}{badge_str}"
+
+    sec_label = "ETF" if s["ticker"] in EXTRA_TICKERS else s["sector"]
+    eff_vol = s.get("rel_vol") if s.get("rel_vol") is not None else s.get("vol_ratio")
+    parts = [sec_label]
+    if s.get("ext_50_atr") is not None:
+        parts.append(f"50MA {s['ext_50_atr']:+.1f}ATR")
+    parts.append(format_high_tag(s["dist_high_pct"]))
+    parts.append(format_vol_tag(eff_vol))
+    parts.append(format_rs_tag(s["rs_20d"]))
+    fund_tags = s.get("fund_tags") or []
+    if fund_tags:
+        parts.append(" ".join(fund_tags[:2]))
+    line2 = f"-# {' · '.join(parts)}"
+    return f"{line1}\n{line2}"
+
+
+def build_compact_sell_embed_1h(sells: list[dict], latest_bar: str) -> dict | None:
+    """1H 專屬單行死叉卡：核心 ETF 優先，再按相對量比與跌幅取 Top 5 單行顯示，其餘折疊成一行"""
+    if not sells:
+        return None
+
+    ranked = sorted(
+        sells,
+        key=lambda x: (
+            1 if x["ticker"] in EXTRA_TICKERS else 0,
+            x.get("rel_vol") if x.get("rel_vol") is not None else (x.get("vol_ratio") or 0.0),
+            -(x["pct_chg"] if x.get("pct_chg") is not None else 0.0),
+        ),
+        reverse=True,
+    )
+    top_sells = ranked[:MAX_1H_SELL_DETAIL]
+    rest_sells = ranked[MAX_1H_SELL_DETAIL:]
+
+    lines = []
+    for s in top_sells:
+        eff_vol = s.get("rel_vol") if s.get("rel_vol") is not None else s.get("vol_ratio")
+        etf_tag = " `[ETF]`" if s["ticker"] in EXTRA_TICKERS else ""
+        lines.append(
+            f"🔻 {format_ticker_link(s['ticker'])}{etf_tag} {format_price_chg(s['close'], s['pct_chg'])} · "
+            f"{format_vol_tag(eff_vol)} · {format_rs_tag(s['rs_20d'])}"
+        )
+
+    if rest_sells:
+        shown_rest = [r["ticker"] for r in rest_sells[:15]]
+        more_txt = f" 等 {len(rest_sells)} 隻" if len(rest_sells) > 15 else ""
+        lines.append(f"\n-# 其餘死叉（{len(rest_sells)} 隻）：{'、'.join(shown_rest)}{more_txt}")
+
+    return {
+        "title": f"{MODE_TAG} ▼ 盤中死叉摘要（共 {len(sells)} 隻 · 精選 Top {len(top_sells)}）｜{latest_bar}",
+        "description": "\n".join(lines)[:4000],
+        "color": 0xE836F5,
+        "footer": {"text": f"核心 ETF 優先 · 按相對量比與跌幅排序 ｜ 其餘已折疊防洗版 ｜ {INTERVAL}"},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 def build_top_picks_embed(buys: list[dict], latest_bar: str) -> dict | None:
     """於金叉清單頂部生成「防追高 Top 精選」卡片，優先聚焦低位啟動高分股"""
     if not buys:
@@ -1660,7 +1728,10 @@ def build_top_picks_embed(buys: list[dict], latest_bar: str) -> dict | None:
     ranked = list(buys)
     sort_signals_inplace(ranked, is_buy=True)
     picks = ranked[:TOP_PICKS_COUNT]
-    cards = [format_stock_card(s, is_buy=True, include_sector=True) for s in picks]
+    if SCAN_MODE == "1h":
+        cards = [format_compact_buy_card_1h(s) for s in picks]
+    else:
+        cards = [format_stock_card(s, is_buy=True, include_sector=True) for s in picks]
 
     title = (
         f"{MODE_TAG} 🎯 盤中狙擊 Top {len(picks)}｜{latest_bar}"
@@ -1851,10 +1922,14 @@ def send_discord_report(
     if top_embed:
         embeds.append(top_embed)
 
-    # 1H 狙擊模式只推 Top 5 精選卡片（不再重複展開板塊列表）；1D 模式於精選下方保留完整板塊列表
-    if SCAN_MODE != "1h":
+    # 1H 狙擊模式：BUY 2 行緊湊 Top 5 ＋ SELL 單行 Top 5（其餘折疊）；1D 模式保留完整板塊列表
+    if SCAN_MODE == "1h":
+        sell_compact = build_compact_sell_embed_1h(sells, latest_bar)
+        if sell_compact:
+            embeds.append(sell_compact)
+    else:
         embeds.extend(build_signal_list_embeds(buys, is_buy=True))
-    embeds.extend(build_signal_list_embeds(sells, is_buy=False))
+        embeds.extend(build_signal_list_embeds(sells, is_buy=False))
 
     if not embeds:
         return False
