@@ -38,9 +38,9 @@ if SCAN_MODE == "1h":
     MAX_BUY_SIGNALS_PER_RUN: int | None = 5   # 1H 每小時嚴格只推 Top 5 最高分盤中轉向
     TOP_PICKS_COUNT = 5
     HIGH_SWEET_LOW, HIGH_SWEET_HIGH = -15.0, -2.0   # 3M 高位甜區
-    BUY_MIN_PREV_STREAK: int | None = 10            # 1H 需終結至少 10 支空頭，防盤中拉鋸
-    BUY_MIN_REL_VOL: float | None = 1.2             # 1H 需同鐘點大盤標準化量比 >= 1.2x
-    BUY_MIN_CLOSE_POS: float | None = 0.55          # 1H 陽線收於 K 線上半部，防上影線誘多
+    BUY_MIN_PREV_STREAK: int | None = 6             # 1H 需終結至少 6 支空頭（約 1 個交易日），防盤中拉鋸
+    BUY_MIN_REL_VOL: float | None = 0.9             # 1H 允許平量啟動（由 Top 5 評分優先把放量股排前）
+    BUY_MIN_CLOSE_POS: float | None = 0.45          # 1H 收於 K 線中上部，踢走長上影線誘多
     BUY_MIN_ANNUAL_VOL: float | None = None
     ENABLE_CSV_LOG = False            # 1H 模式只推播，唔寫入 signals_log_1h.csv
 else:
@@ -387,13 +387,22 @@ def screen_us_universe_with_sectors() -> tuple[list[str], dict[str, str], list[s
         try:
             while fetched_in_sector < MAX_PER_SECTOR:
                 req_size = min(page_size, MAX_PER_SECTOR - fetched_in_sector)
-                resp = yf.screen(
-                    query,
-                    offset=offset,
-                    size=req_size,
-                    sortField="intradaymarketcap",
-                    sortAsc=False,
-                )
+                resp = None
+                for attempt in range(1, 3):
+                    try:
+                        resp = yf.screen(
+                            query,
+                            offset=offset,
+                            size=req_size,
+                            sortField="intradaymarketcap",
+                            sortAsc=False,
+                        )
+                        break
+                    except Exception:
+                        if attempt >= 2:
+                            raise
+                        time.sleep(2.5)
+                resp = resp or {}
                 quotes = resp.get("quotes") or []
                 total = resp.get("total", 0)
                 if not quotes:
@@ -813,9 +822,20 @@ def enrich_signals_with_fundamentals(
         print(f"{MODE_TAG} 細分行業與基本面按需補查完成：今次新查詢 {api_lookups} 隻（其餘命中快取或為 ETF）。")
 
 
+def load_1d_universe_cache_readonly() -> dict:
+    """1H 模式在 Yahoo 預篩 401 時，亦可唯讀複用 sent_state_1d.json 嘅股票池快取"""
+    if not STATE_1D_FILE.exists():
+        return {}
+    try:
+        data = json.loads(STATE_1D_FILE.read_text(encoding="utf-8"))
+        return data.get("universe_cache", {}) or {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
 def load_state() -> dict:
     if not STATE_FILE.exists():
-        return {"signals": {}, "last_summary_date": "", "industry_cache": {}, "fundamental_cache": {}}
+        return {"signals": {}, "last_summary_date": "", "industry_cache": {}, "fundamental_cache": {}, "universe_cache": {}}
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         return {
@@ -823,9 +843,10 @@ def load_state() -> dict:
             "last_summary_date": data.get("last_summary_date", ""),
             "industry_cache": data.get("industry_cache", {}),
             "fundamental_cache": data.get("fundamental_cache", {}),
+            "universe_cache": data.get("universe_cache", {}),
         }
     except (json.JSONDecodeError, OSError):
-        return {"signals": {}, "last_summary_date": "", "industry_cache": {}, "fundamental_cache": {}}
+        return {"signals": {}, "last_summary_date": "", "industry_cache": {}, "fundamental_cache": {}, "universe_cache": {}}
 
 
 def save_state(state: dict) -> None:
@@ -1851,8 +1872,29 @@ def main() -> None:
     )
     state = load_state()
     tickers, sector_map, screen_errors = screen_us_universe_with_sectors()
-    if len(tickers) <= len(EXTRA_TICKERS):
-        raise RuntimeError("11 大板塊預篩均未搵到符合條件嘅美股，請檢查篩選門檻或 Yahoo 連線狀態。")
+    if len(tickers) > len(EXTRA_TICKERS):
+        state["universe_cache"] = {
+            "tickers": tickers,
+            "sector_map": sector_map,
+            "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        }
+    else:
+        cached_u = state.get("universe_cache") or {}
+        if len(cached_u.get("tickers") or []) <= len(EXTRA_TICKERS) and SCAN_MODE == "1h":
+            cached_u = load_1d_universe_cache_readonly()
+        cached_tickers = cached_u.get("tickers") or []
+        if len(cached_tickers) > len(EXTRA_TICKERS):
+            # 若 1H 複用 1D 快取（1500隻），截取 ETF + 前 MAX_TICKERS 隻保持盤中速度
+            extra_keys = [t for t in cached_tickers if t in EXTRA_TICKERS]
+            eq_keys = [t for t in cached_tickers if t not in EXTRA_TICKERS][:MAX_TICKERS]
+            tickers = extra_keys + eq_keys
+            sector_map = dict(cached_u.get("sector_map") or {})
+            updated_at = cached_u.get("updated_at", "未知日期")
+            msg = f"Yahoo 板塊預篩暫時異常，已自動啟用快取股票池（{updated_at}，共 {len(tickers)} 隻）照常掃描"
+            print(f"{MODE_TAG} [WARN] {msg}", file=sys.stderr)
+            screen_errors = [f"**股票池備援**：{msg}"]
+        else:
+            raise RuntimeError("11 大板塊預篩均未搵到符合條件嘅美股，且無可用快取股票池，請檢查 Yahoo 連線狀態。")
 
     data_map, ticker_errors = fetch_batch_with_fallback(tickers, period=PERIOD, interval=INTERVAL)
     all_errors = [*screen_errors, *ticker_errors]
